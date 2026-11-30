@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Receipt, Plus, Pencil, Trash2, Search, Copy, CheckCircle, Clock, ArrowDownCircle, ArrowUpCircle, Paperclip, Landmark, Zap, Wallet } from 'lucide-react';
+import { Receipt, Plus, Pencil, Trash2, Search, Copy, CheckCircle, Clock, ArrowDownCircle, ArrowUpCircle, Paperclip, Landmark, Zap, Wallet, Printer } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/AuthContext';
 import { PageHeader } from './Layout';
@@ -8,6 +8,7 @@ import { formatBRL, formatDateBR, parseBRL } from '../lib/format';
 import { BillReminders } from './BillReminders';
 import { PaymentSourcesModal } from './PaymentSourcesModal';
 import { BillAttachmentPreview } from './BillAttachmentPreview';
+import { BillsReportModal } from './BillsReportModal';
 
 const ALLOWED_ATTACHMENT_TYPES = ['image/png', 'application/pdf'];
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -51,6 +52,7 @@ export function FinancialBills() {
   const [replicating, setReplicating] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [previewBill, setPreviewBill] = useState<FinBill | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
   const [attachFile, setAttachFile] = useState<File | null>(null);
   const [removeAttachment, setRemoveAttachment] = useState(false);
 
@@ -284,6 +286,7 @@ export function FinancialBills() {
               <Select value={selectedBranch} onChange={setSelectedBranch} options={branchOptions} placeholder="Selecionar filial" />
             )}
             <Button variant="secondary" onClick={() => setSourcesOpen(true)} disabled={!selectedBranch}><Landmark size={16} /> Fontes</Button>
+            <Button variant="secondary" onClick={() => setReportOpen(true)} disabled={!selectedBranch}><Printer size={16} /> Relatório</Button>
             <Button onClick={openNew}><Plus size={18} /> Nova Conta</Button>
           </div>
         }
@@ -493,6 +496,12 @@ export function FinancialBills() {
         path={previewBill?.attachment_path ?? null}
         name={previewBill?.attachment_name ?? null}
         onClose={() => setPreviewBill(null)}
+      />
+      <BillsReportModal
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        bills={filtered}
+        branchName={branches.find((b) => b.id === selectedBranch)?.name ?? ''}
       />
     </div>
   );
