@@ -21,6 +21,13 @@ type BillTab = 'income' | 'expenses' | 'exceptional';
 
 const EXCEPTIONAL_CATEGORY = 'saídas excepcionais';
 
+const shiftDueDate = (dueDate: string, month: number, year: number): string => {
+  const [, m, d] = dueDate.split('-').map(Number);
+  if (!m || !d) return dueDate;
+  const lastDay = new Date(year, month, 0).getDate();
+  return `${year}-${String(month).padStart(2, '0')}-${String(Math.min(d, lastDay)).padStart(2, '0')}`;
+};
+
 const emptyForm = {
   description: '',
   type: 'expense' as 'expense' | 'income',
@@ -248,7 +255,7 @@ export function FinancialBills() {
       amount: b.amount,
       origin: b.origin,
       payment_source_id: b.payment_source_id,
-      due_date: b.due_date ? b.due_date : null,
+      due_date: b.due_date ? shiftDueDate(b.due_date, nextMonth, nextYear) : null,
       payment_date: null,
       status: 'pending' as const,
       month_ref: nextMonth,

@@ -32,6 +32,7 @@
 - Filtro de categorias no relatório: múltipla seleção via checkboxes; nenhuma marcada = todas incluídas.
 - Relatório usa contas já filtradas na tela (busca, mês, ano, fonte, tipo, filial).
 - Replicar para o próximo mês: despesas só são replicadas se marcadas como recorrentes; receitas sempre replicadas; despesas não recorrentes (incluindo Saídas Excepcionais pontuais) não são levadas.
+- Replicação do vencimento: mantém o dia original e avança apenas o mês (ex.: 11/11/2026 → 11/12/2026). Se o dia não existe no mês destino (ex.: 31 em abril), o vencimento cai no último dia válido do mês destino.
 - Componente principal: `src/components/FinancialBills.tsx`.
 
 ## Open questions & assumptions
@@ -43,3 +44,4 @@
 - Não confirmado se o relatório deve ter logo/cabeçalho institucional ou apenas a tabela.
 - Não validado se o PDF deve incluir filtros aplicados como metadados no cabeçalho.
 - Não confirmado se receitas também possuem flag de recorrência ou se todas são replicadas independentemente de marcação.
+- Não confirmado se o ano deve avançar quando o mês destino é janeiro (ex.: 12/2026 → 01/2027) — assumido sim.
