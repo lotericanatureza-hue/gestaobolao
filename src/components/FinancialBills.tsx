@@ -225,14 +225,19 @@ export function FinancialBills() {
   };
 
   const replicateMonth = async () => {
-    const monthBills = bills.filter((b) => b.month_ref === parseInt(fMonth) && b.year_ref === parseInt(fYear));
+    const monthBills = bills.filter(
+      (b) =>
+        b.month_ref === parseInt(fMonth) &&
+        b.year_ref === parseInt(fYear) &&
+        (b.type === 'income' || b.recurring)
+    );
     if (monthBills.length === 0) {
-      setError('Nenhuma conta encontrada no mês selecionado para replicar.');
+      setError('Nenhuma conta elegível para replicação no mês selecionado (receitas e despesas recorrentes).');
       return;
     }
     const nextMonth = parseInt(fMonth) === 12 ? 1 : parseInt(fMonth) + 1;
     const nextYear = parseInt(fMonth) === 12 ? parseInt(fYear) + 1 : parseInt(fYear);
-    if (!confirm(`Replicar ${monthBills.length} conta(s) de ${monthNames[parseInt(fMonth) - 1]}/${fYear} para ${monthNames[nextMonth - 1]}/${nextYear}?`)) return;
+    if (!confirm(`Replicar ${monthBills.length} conta(s) de ${monthNames[parseInt(fMonth) - 1]}/${fYear} para ${monthNames[nextMonth - 1]}/${nextYear}? Apenas receitas e despesas recorrentes serão copiadas.`)) return;
     setReplicating(true);
     const newBills = monthBills.map((b) => ({
       branch_id: b.branch_id,
