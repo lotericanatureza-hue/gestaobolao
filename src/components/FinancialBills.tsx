@@ -282,11 +282,12 @@ export function FinancialBills() {
   const totalExceptional = monthExpenses.filter((b) => isExceptional(b)).reduce((s, b) => s + Number(b.amount), 0);
   const finalBalance = totalIncome - totalGeneralExpenses;
 
-  const tabs: { id: BillTab; label: string; count: number; icon: JSX.Element }[] = [
-    { id: 'income', label: 'Receitas', count: monthBills.filter((b) => b.type === 'income').length, icon: <ArrowUpCircle size={16} /> },
-    { id: 'expenses', label: 'Despesas', count: monthExpenses.filter((b) => !isExceptional(b)).length, icon: <ArrowDownCircle size={16} /> },
-    { id: 'exceptional', label: 'Saídas Excepcionais', count: monthExpenses.filter((b) => isExceptional(b)).length, icon: <Zap size={16} /> },
+  const tabs: { id: BillTab; label: string; count: number; total: number; icon: JSX.Element }[] = [
+    { id: 'income', label: 'Receitas', count: monthBills.filter((b) => b.type === 'income').length, total: totalIncome, icon: <ArrowUpCircle size={16} /> },
+    { id: 'expenses', label: 'Despesas', count: monthExpenses.filter((b) => !isExceptional(b)).length, total: totalGeneralExpenses - totalExceptional, icon: <ArrowDownCircle size={16} /> },
+    { id: 'exceptional', label: 'Saídas Excepcionais', count: monthExpenses.filter((b) => isExceptional(b)).length, total: totalExceptional, icon: <Zap size={16} /> },
   ];
+  const activeTabTotal = tabs.find((t) => t.id === activeTab)?.total ?? 0;
 
   if (loading && !bills.length) {
     return <div className="flex items-center justify-center py-20"><Spinner className="text-brand-500" /></div>;
@@ -404,9 +405,14 @@ export function FinancialBills() {
         </Button>
       </div>
 
-      <p className="text-xs text-slate-400 mb-4 flex items-center gap-1">
+      <p className="text-xs text-slate-400 mb-4 flex flex-wrap items-center gap-1">
         <Calendar size={12} />
         Exibindo contas de {monthNames[parseInt(fMonth) - 1]}/{fYear}
+        <span className="mx-1 text-slate-300">|</span>
+        Total da aba <span className="font-semibold text-slate-600">{tabs.find((t) => t.id === activeTab)?.label}</span>:
+        <span className={`font-semibold ${activeTab === 'income' ? 'text-emerald-600' : activeTab === 'exceptional' ? 'text-orange-600' : 'text-red-600'}`}>
+          R$ {formatBRL(activeTabTotal)}
+        </span>
       </p>
 
       {/* Bills table */}
