@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Receipt, Plus, Pencil, Trash2, Search, Copy, CheckCircle, Clock, ArrowDownCircle, ArrowUpCircle, Paperclip, Landmark, Zap, Wallet, Printer } from 'lucide-react';
+import { Receipt, Plus, Pencil, Trash2, Search, Copy, CheckCircle, Clock, ArrowDownCircle, ArrowUpCircle, Paperclip, Landmark, Zap, Wallet, Printer, Calendar } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/AuthContext';
 import { PageHeader } from './Layout';
@@ -16,6 +16,10 @@ import type { FinBill, FinCategory, FinSubcategory, FinPaymentSource, Branch } f
 
 const monthNames = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
 const now = new Date();
+
+type BillTab = 'income' | 'expenses' | 'exceptional';
+
+const EXCEPTIONAL_CATEGORY = 'saídas excepcionais';
 
 const emptyForm = {
   description: '',
@@ -58,11 +62,11 @@ export function FinancialBills() {
 
   // Filters
   const [fSearch, setFSearch] = useState('');
-  const [fMonth, setFMonth] = useState('');
-  const [fYear, setFYear] = useState('');
+  const [fMonth, setFMonth] = useState(String(now.getMonth() + 1));
+  const [fYear, setFYear] = useState(String(now.getFullYear()));
   const [fCategory, setFCategory] = useState('');
   const [fSource, setFSource] = useState('');
-  const [fType, setFType] = useState('');
+  const [activeTab, setActiveTab] = useState<BillTab>('expenses');
 
   useEffect(() => {
     supabase.from('branches').select('*').order('name').then(({ data }) => {
@@ -221,14 +225,14 @@ export function FinancialBills() {
   };
 
   const replicateMonth = async () => {
-    const monthBills = bills.filter((b) => b.month_ref === parseInt(form.month_ref) && b.year_ref === parseInt(form.year_ref));
+    const monthBills = bills.filter((b) => b.month_ref === parseInt(fMonth) && b.year_ref === parseInt(fYear));
     if (monthBills.length === 0) {
       setError('Nenhuma conta encontrada no mês selecionado para replicar.');
       return;
     }
-    const nextMonth = parseInt(form.month_ref) === 12 ? 1 : parseInt(form.month_ref) + 1;
-    const nextYear = parseInt(form.month_ref) === 12 ? parseInt(form.year_ref) + 1 : parseInt(form.year_ref);
-    if (!confirm(`Replicar ${monthBills.length} conta(s) de ${monthNames[parseInt(form.month_ref) - 1]}/${form.year_ref} para ${monthNames[nextMonth - 1]}/${nextYear}?`)) return;
+    const nextMonth = parseInt(fMonth) === 12 ? 1 : parseInt(fMonth) + 1;
+    const nextYear = parseInt(fMonth) === 12 ? parseInt(fYear) + 1 : parseInt(fYear);
+    if (!confirm(`Replicar ${monthBills.length} conta(s) de ${monthNames[parseInt(fMonth) - 1]}/${fYear} para ${monthNames[nextMonth - 1]}/${nextYear}?`)) return;
     setReplicating(true);
     const newBills = monthBills.map((b) => ({
       branch_id: b.branch_id,
@@ -247,29 +251,42 @@ export function FinancialBills() {
       recurring: b.recurring,
       notes: b.notes,
     }));
-    await supabase.from('fin_bills').insert(newBills);
+    const { error: replicateError } = await supabase.from('fin_bills').insert(newBills);
     setReplicating(false);
+    if (replicateError) {
+      setError('Não foi possível replicar as contas: ' + replicateError.message);
+      return;
+    }
+    setError(null);
     fetchData();
   };
 
-  // Filter bills
-  const filtered = bills.filter((b) => {
+  const isExceptional = (b: FinBill) => b.category?.name?.trim().toLowerCase() === EXCEPTIONAL_CATEGORY;
+
+  // Filter bills for the selected month/year
+  const monthBills = bills.filter((b) => b.month_ref === parseInt(fMonth) && b.year_ref === parseInt(fYear));
+  const filtered = monthBills.filter((b) => {
     if (fSearch && !b.description.toLowerCase().includes(fSearch.toLowerCase())) return false;
-    if (fMonth && b.month_ref !== parseInt(fMonth)) return false;
-    if (fYear && b.year_ref !== parseInt(fYear)) return false;
     if (fCategory && b.category_id !== fCategory) return false;
     if (fSource && b.payment_source_id !== fSource) return false;
-    if (fType && b.type !== fType) return false;
-    return true;
+    if (activeTab === 'income') return b.type === 'income';
+    if (activeTab === 'exceptional') return b.type === 'expense' && isExceptional(b);
+    return b.type === 'expense' && !isExceptional(b);
   });
 
-  const isExceptional = (b: FinBill) => b.category?.name?.trim().toLowerCase() === 'saídas excepcionais';
-  const totalPaidExpenses = filtered.filter((b) => b.type === 'expense' && b.status === 'paid' && !isExceptional(b)).reduce((s, b) => s + Number(b.amount), 0);
-  const totalGeneralExpenses = filtered.filter((b) => b.type === 'expense').reduce((s, b) => s + Number(b.amount), 0);
-  const totalIncome = filtered.filter((b) => b.type === 'income').reduce((s, b) => s + Number(b.amount), 0);
-  const totalPending = filtered.filter((b) => b.status === 'pending' && b.type === 'expense').reduce((s, b) => s + Number(b.amount), 0);
-  const totalExceptional = filtered.filter((b) => b.type === 'expense' && isExceptional(b)).reduce((s, b) => s + Number(b.amount), 0);
+  const monthExpenses = monthBills.filter((b) => b.type === 'expense');
+  const totalPaidExpenses = monthExpenses.filter((b) => b.status === 'paid' && !isExceptional(b)).reduce((s, b) => s + Number(b.amount), 0);
+  const totalGeneralExpenses = monthExpenses.reduce((s, b) => s + Number(b.amount), 0);
+  const totalIncome = monthBills.filter((b) => b.type === 'income').reduce((s, b) => s + Number(b.amount), 0);
+  const totalPending = monthExpenses.filter((b) => b.status === 'pending').reduce((s, b) => s + Number(b.amount), 0);
+  const totalExceptional = monthExpenses.filter((b) => isExceptional(b)).reduce((s, b) => s + Number(b.amount), 0);
   const finalBalance = totalIncome - totalGeneralExpenses;
+
+  const tabs: { id: BillTab; label: string; count: number; icon: JSX.Element }[] = [
+    { id: 'income', label: 'Receitas', count: monthBills.filter((b) => b.type === 'income').length, icon: <ArrowUpCircle size={16} /> },
+    { id: 'expenses', label: 'Despesas', count: monthExpenses.filter((b) => !isExceptional(b)).length, icon: <ArrowDownCircle size={16} /> },
+    { id: 'exceptional', label: 'Saídas Excepcionais', count: monthExpenses.filter((b) => isExceptional(b)).length, icon: <Zap size={16} /> },
+  ];
 
   if (loading && !bills.length) {
     return <div className="flex items-center justify-center py-20"><Spinner className="text-brand-500" /></div>;
@@ -357,13 +374,40 @@ export function FinancialBills() {
               className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 focus:outline-none"
             />
           </div>
-          <Select value={fMonth} onChange={setFMonth} placeholder="Todos os meses" options={monthNames.map((m, i) => ({ value: String(i + 1), label: m }))} />
-          <Select value={fYear} onChange={setFYear} placeholder="Todos os anos" options={[now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].map((y) => ({ value: String(y), label: String(y) }))} />
+          <Select value={fMonth} onChange={setFMonth} placeholder="Mês" options={monthNames.map((m, i) => ({ value: String(i + 1), label: m }))} />
+          <Select value={fYear} onChange={setFYear} placeholder="Ano" options={[now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].map((y) => ({ value: String(y), label: String(y) }))} />
           <Select value={fCategory} onChange={setFCategory} placeholder="Todas categorias" options={categories.map((c) => ({ value: c.id, label: c.name }))} />
           <Select value={fSource} onChange={setFSource} placeholder="Todas fontes" options={paymentSources.map((p) => ({ value: p.id, label: p.name }))} />
-          <Select value={fType} onChange={setFType} placeholder="Todos tipos" options={[{ value: 'expense', label: 'Despesa' }, { value: 'income', label: 'Receita' }]} />
         </div>
       </Card>
+
+      {/* Tabs: Receitas / Despesas / Saídas Excepcionais */}
+      <div className="flex flex-wrap items-center gap-2 mb-4">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setActiveTab(t.id)}
+            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition-colors ${
+              activeTab === t.id
+                ? 'bg-brand-600 text-white shadow-sm'
+                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            {t.icon}
+            {t.label}
+            <span className={`rounded-full px-1.5 text-xs ${activeTab === t.id ? 'bg-white/20' : 'bg-slate-100 text-slate-500'}`}>{t.count}</span>
+          </button>
+        ))}
+        <div className="flex-1" />
+        <Button variant="secondary" onClick={replicateMonth} disabled={replicating}>
+          <Copy size={16} /> {replicating ? 'Replicando...' : 'Replicar para o próximo mês'}
+        </Button>
+      </div>
+
+      <p className="text-xs text-slate-400 mb-4 flex items-center gap-1">
+        <Calendar size={12} />
+        Exibindo contas de {monthNames[parseInt(fMonth) - 1]}/{fYear}
+      </p>
 
       {/* Bills table */}
       {filtered.length === 0 ? (
@@ -394,7 +438,7 @@ export function FinancialBills() {
                     <td className="px-4 py-3 text-slate-600">{b.payment_source?.name ?? '—'}</td>
                     <td className="px-4 py-3 text-right font-semibold text-slate-900">R$ {formatBRL(Number(b.amount))}</td>
                     <td className="px-4 py-3 text-slate-600">{b.due_date ? formatDateBR(b.due_date) : '—'}</td>
-                    <td className="px-4 py-3 text-slate-500 text-xs">{monthNames[b.month_ref - 1]}/{b.year_ref}</td>
+                    <td className="px-4 py-3 text-slate-500 text-xs">{monthNames[b.month_ref - 1]}/{b.year_ref}{b.recurring && <span className="block text-[10px] text-brand-500">recorrente</span>}</td>
                     <td className="px-4 py-3">
                       <button onClick={() => togglePaid(b)} className="inline-flex items-center gap-1">
                         {b.status === 'paid' ? <Badge color="green"><CheckCircle size={12} className="mr-1" /> Paga</Badge> : <Badge color="amber"><Clock size={12} className="mr-1" /> Pendente</Badge>}
@@ -446,17 +490,6 @@ export function FinancialBills() {
               <span className="text-sm text-slate-700">Conta recorrente</span>
             </label>
             <Select label="" value={form.status} onChange={(v) => setForm({ ...form, status: v as 'pending' | 'paid' })} options={[{ value: 'pending', label: 'Pendente' }, { value: 'paid', label: 'Paga' }]} />
-          </div>
-
-          {/* Replicate month */}
-          <div className="bg-slate-50 rounded-lg p-4 flex items-center justify-between">
-            <div>
-              <p className="text-sm font-medium text-slate-700">Replicar para o próximo mês</p>
-              <p className="text-xs text-slate-400">Copia todas as contas do mês de referência para o mês seguinte</p>
-            </div>
-            <Button variant="secondary" size="sm" onClick={replicateMonth} disabled={replicating}>
-              <Copy size={14} /> {replicating ? 'Replicando...' : 'Replicar'}
-            </Button>
           </div>
 
           {/* Anexo */}
