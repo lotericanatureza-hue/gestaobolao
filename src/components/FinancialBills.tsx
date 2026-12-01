@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Receipt, Plus, Pencil, Trash2, Search, Copy, CheckCircle, Clock, ArrowDownCircle, ArrowUpCircle, Paperclip, Landmark, Zap, Wallet, Printer, Calendar } from 'lucide-react';
+import { Receipt, Plus, Pencil, Trash2, Search, Copy, CheckCircle, Clock, ArrowDownCircle, ArrowUpCircle, Paperclip, Landmark, Zap, Wallet, Printer, Calendar, TrendingUp } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/AuthContext';
 import { PageHeader } from './Layout';
@@ -294,6 +294,9 @@ export function FinancialBills() {
   const totalExceptional = monthExpenses.filter((b) => isExceptional(b)).reduce((s, b) => s + Number(b.amount), 0);
   const finalBalance = totalIncome - totalGeneralExpenses;
 
+  // NOVA KPI: Saldo Parcial = Receitas - Despesas pagas
+  const partialBalance = totalIncome - totalPaidExpenses;
+
   const tabs: { id: BillTab; label: string; count: number; total: number; icon: JSX.Element }[] = [
     { id: 'income', label: 'Receitas', count: monthBills.filter((b) => b.type === 'income').length, total: totalIncome, icon: <ArrowUpCircle size={16} /> },
     { id: 'expenses', label: 'Despesas', count: monthExpenses.filter((b) => !isExceptional(b)).length, total: totalGeneralExpenses - totalExceptional, icon: <ArrowDownCircle size={16} /> },
@@ -324,14 +327,21 @@ export function FinancialBills() {
 
       <BillReminders bills={bills} />
 
-      {/* KPIs principais: Receitas e Saldo Final centralizados */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4 max-w-2xl mx-auto">
+      {/* KPIs principais: Receitas, Saldo Parcial e Saldo Final centralizados */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4 max-w-4xl mx-auto">
         <Card className="p-5">
           <div className="flex items-center gap-3 mb-2">
             <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center"><ArrowUpCircle size={22} /></div>
             <p className="text-slate-400 text-xs font-medium uppercase tracking-wide">Receitas</p>
           </div>
           <p className="text-2xl font-bold text-emerald-600">R$ {formatBRL(totalIncome)}</p>
+        </Card>
+        <Card className="p-5">
+          <div className="flex items-center gap-3 mb-2">
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${partialBalance >= 0 ? 'bg-sky-50 text-sky-600' : 'bg-red-50 text-red-600'}`}><TrendingUp size={22} /></div>
+            <p className="text-slate-400 text-xs font-medium uppercase tracking-wide">Saldo Parcial</p>
+          </div>
+          <p className={`text-2xl font-bold ${partialBalance >= 0 ? 'text-sky-600' : 'text-red-600'}`}>R$ {formatBRL(partialBalance)}</p>
         </Card>
         <Card className="p-5">
           <div className="flex items-center gap-3 mb-2">
