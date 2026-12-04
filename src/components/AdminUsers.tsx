@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Users, Pencil } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { PageHeader } from './Layout';
-import { Card, Button, Select, Modal, Badge, Spinner, EmptyState } from './ui';
+import { Card, Button, Select, Modal, Badge, Spinner, EmptyState, Input } from './ui';
 import type { Profile, Branch } from '../lib/types';
 
 export function AdminUsers() {
@@ -10,6 +10,7 @@ export function AdminUsers() {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<Profile | null>(null);
+  const [editName, setEditName] = useState('');
   const [editRole, setEditRole] = useState('operator');
   const [editBranch, setEditBranch] = useState('');
   const [editActive, setEditActive] = useState(true);
@@ -30,6 +31,7 @@ export function AdminUsers() {
 
   const openEdit = (p: Profile) => {
     setEditing(p);
+    setEditName(p.name);
     setEditRole(p.role);
     setEditBranch(p.branch_id ?? '');
     setEditActive(p.active);
@@ -37,13 +39,27 @@ export function AdminUsers() {
 
   const save = async () => {
     if (!editing) return;
+
+    const trimmedName = editName.trim();
+    if (!trimmedName) {
+      alert('O nome do usuário é obrigatório.');
+      return;
+    }
+
     setSaving(true);
-    await supabase.from('profiles').update({
+    const { error } = await supabase.from('profiles').update({
+      name: trimmedName,
       role: editRole,
       branch_id: editRole === 'admin' ? null : (editBranch || null),
       active: editActive,
     }).eq('id', editing.id);
     setSaving(false);
+
+    if (error) {
+      alert('Erro ao salvar: ' + error.message);
+      return;
+    }
+
     setEditing(null);
     fetchData();
   };
@@ -107,13 +123,16 @@ export function AdminUsers() {
       <Modal open={!!editing} onClose={() => setEditing(null)} title="Editar Usuário">
         {editing && (
           <div className="space-y-4">
-            <div>
-              <p className="text-sm text-slate-500 mb-1">Nome</p>
-              <p className="font-medium text-slate-900">{editing.name}</p>
-            </div>
+            <Input
+              label="Nome"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              placeholder="Nome do usuário"
+            />
             <div>
               <p className="text-sm text-slate-500 mb-1">E-mail</p>
               <p className="font-medium text-slate-900">{editing.email}</p>
+              <p className="text-xs text-slate-400 mt-1">O e-mail não pode ser alterado por aqui.</p>
             </div>
             <Select
               label="Papel"
