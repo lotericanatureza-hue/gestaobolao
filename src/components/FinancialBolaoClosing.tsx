@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Building2, Calendar, Camera, ChevronDown, ChevronRight, FileJson, Lock, Percent, Plus, Trash2, Unlock, Upload, User } from 'lucide-react';
+import { Building2, Calendar, Camera, ChevronDown, ChevronRight, FileJson, Lock, Plus, Trash2, Unlock, Upload, User } from 'lucide-react';
 import { createWorker } from 'tesseract.js';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/AuthContext';
@@ -226,7 +226,6 @@ function operatorPercentageByTotal(total: number): number {
   return 30;
 }
 
-/** Marketplace: comissão à parte, não entra na regra de faixa. */
 function isMarketplace(profile: Profile | null | undefined): boolean {
   return !!(profile as { is_marketing_operator?: boolean } | null)?.is_marketing_operator;
 }
@@ -275,7 +274,6 @@ export function FinancialBolaoClosing() {
   const [manualGames, setManualGames] = useState<ManualGame[]>([{ id: crypto.randomUUID(), game: '', value: '', tarifa: '' }]);
   const [caixaTotals, setCaixaTotals] = useState({ total_done: 0, commission: 0, encalhe: 0 });
   const [summaryOperatorId, setSummaryOperatorId] = useState<string | null>(null);
-  // NOVO: encalhe opcional no fechamento
   const [encalhe, setEncalhe] = useState('');
   const [encalheNotes, setEncalheNotes] = useState('');
 
@@ -319,27 +317,38 @@ export function FinancialBolaoClosing() {
 
   const kpiMonth = viewMode === 'month' ? month : filterDate.slice(0, 7);
 
+  // CORREÇÃO: O KPI do Caixa Bolão agora ignora a comissão de operadores Marketplace
   useEffect(() => {
     const [year, monthNum] = kpiMonth.split('-').map(Number);
     const nextMonthDate = new Date(year, monthNum, 1);
     const nextMonthStr = nextMonthDate.toLocaleDateString('en-CA');
 
-    let q = supabase.from('fin_caixa_bolao').select('total_done, commission, encalhe')
+    let q = supabase.from('fin_caixa_bolao')
+      .select('total_done, commission, encalhe, operator:profiles(is_marketing_operator)')
       .gte('entry_date', `${kpiMonth}-01`)
       .lt('entry_date', nextMonthStr);
 
     if (!isAdmin) {
       if (!profile?.branch_id) { setCaixaTotals({ total_done: 0, commission: 0, encalhe: 0 }); return; }
       q = q.eq('branch_id', profile.branch_id);
-    } else if (selectedBranch) q = q.eq('branch_id', selectedBranch);
+    } else if (selectedBranch) {
+      q = q.eq('branch_id', selectedBranch);
+    }
 
     void q.then(({ data }) => {
-      const rows = (data ?? []) as Pick<FinCaixaBolao, 'total_done' | 'commission' | 'encalhe'>[];
-      setCaixaTotals({
-        total_done: rows.reduce((s, r) => s + Number(r.total_done ?? 0), 0),
-        commission: rows.reduce((s, r) => s + Number(r.commission ?? 0), 0),
-        encalhe: rows.reduce((s, r) => s + Number(r.encalhe ?? 0), 0),
+      const rows = (data ?? []) as any[];
+      let totalDone = 0, commission = 0, encalheSum = 0;
+      
+      rows.forEach(r => {
+        totalDone += Number(r.total_done ?? 0);
+        encalheSum += Number(r.encalhe ?? 0);
+        // Se NÃO for marketplace, soma a comissão
+        if (!r.operator?.is_marketing_operator) {
+          commission += Number(r.commission ?? 0);
+        }
       });
+
+      setCaixaTotals({ total_done: totalDone, commission, encalhe: encalheSum });
     });
   }, [kpiMonth, isAdmin, profile?.branch_id, selectedBranch]);
 
@@ -350,7 +359,7 @@ export function FinancialBolaoClosing() {
     setStatus('open'); setError(''); setMessage('');
     setManualGames([{ id: crypto.randomUUID(), game: '', value: '', tarifa: '' }]);
     setTab('manual');
-    setEncalhe(''); setEncalheNotes(''); // NOVO
+    setEncalhe(''); setEncalheNotes('');
     setModalOpen(true);
   };
 
@@ -540,14 +549,11 @@ export function FinancialBolaoClosing() {
     if (err) setError(err.message); else await refresh();
   };
 
-  const visible = closings.filter(c => viewMode === 'day' ? c.closing_date === filterDate : c.closing_date.startsWith(month));
-  const total = visible.reduce((s, c) => s + Number(c.total_value ?? 0), 0);
-  const totalHouse = visible.reduce((s, c) => s + Number(c.house_amount ?? 0), 0);
-  const totalOperator = visible.reduce((s, c) => s + Number(c.operator_amount ?? 0), 0);
-
   type DayGroup = { date: string; closings: FinBolaoClosing[]; total: number; tarifa: number; house: number; operator: number; encalhe: number; games: { game: string; value: number; tarifa: number; drawDate: string }[] };
   type OperatorGroup = { operatorId: string; operator: Profile | null; days: DayGroup[]; valor: number; tarifa: number; gross: number; house: number; operatorAmount: number; count: number; encalhe: number; isMarketplace: boolean };
   type BranchGroup = { branchId: string; branch: Branch | null; operators: OperatorGroup[]; total: number; house: number; operatorAmount: number; count: number };
+
+  const visible = closings.filter(c => viewMode === 'day' ? c.closing_date === filterDate : c.closing_date.startsWith(month));
 
   const byBranch = useMemo<BranchGroup[]>(() => {
     const branchesMap = new Map<string, BranchGroup>();
@@ -596,7 +602,6 @@ export function FinancialBolaoClosing() {
       for (const og of bg.operators) {
         og.days.sort((a, b) => b.date.localeCompare(a.date));
 
-        // Marketplace: comissão à parte — não calcula aqui
         if (og.isMarketplace) {
           og.operatorAmount = 0;
           og.house = og.tarifa;
@@ -612,6 +617,12 @@ export function FinancialBolaoClosing() {
     }
     return Array.from(branchesMap.values()).sort((a, b) => (a.branch?.name ?? '').localeCompare(b.branch?.name ?? ''));
   }, [visible]);
+
+  // CORREÇÃO: Os KPIs do topo agora são calculados somando os valores do byBranch,
+  // que já aplicou as regras corretas e isolou o Marketplace.
+  const total = byBranch.reduce((s, bg) => s + bg.total, 0);
+  const totalHouse = byBranch.reduce((s, bg) => s + bg.house, 0);
+  const totalOperator = byBranch.reduce((s, bg) => s + bg.operatorAmount, 0);
 
   const multiBranch = isAdmin && !selectedBranch;
 
@@ -847,7 +858,6 @@ export function FinancialBolaoClosing() {
           {canManageAll ? <Select label="Operador" value={operatorId} onChange={setOperatorId} options={operators.map(o => ({ value: o.id, label: o.name }))} placeholder="Selecione o operador" /> : <p className="text-sm"><span className="block text-sm font-medium text-slate-700 mb-1.5">Operador</span>{profile?.name}</p>}
         </div>
 
-        {/* NOVO: aviso de Marketplace no operador selecionado */}
         {operatorIsMarketplace && <p className="text-sm text-orange-700 bg-orange-50 border border-orange-200 rounded-lg p-3">
           Operador <strong>Marketplace</strong>: a comissão é apurada à parte e não entra no cálculo deste fechamento. A tarifa integral fica com a casa.
         </p>}
@@ -925,7 +935,6 @@ export function FinancialBolaoClosing() {
           </div>}
         </div>}
 
-        {/* NOVO: encalhe opcional */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Input label="Encalhe (R$) — opcional" type="number" step="0.01" min={0} value={encalhe} onChange={setEncalhe} placeholder="0,00" />
           <Input label="Observação do encalhe — opcional" value={encalheNotes} onChange={setEncalheNotes} placeholder="Ex.: jogo X não vendido" />
