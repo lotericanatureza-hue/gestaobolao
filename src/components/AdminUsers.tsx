@@ -14,6 +14,7 @@ export function AdminUsers() {
   const [editRole, setEditRole] = useState('operator');
   const [editBranch, setEditBranch] = useState('');
   const [editActive, setEditActive] = useState(true);
+  const [editMarketplace, setEditMarketplace] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const fetchData = async () => {
@@ -35,6 +36,7 @@ export function AdminUsers() {
     setEditRole(p.role);
     setEditBranch(p.branch_id ?? '');
     setEditActive(p.active);
+    setEditMarketplace(!!p.is_marketing_operator);
   };
 
   const save = async () => {
@@ -52,6 +54,7 @@ export function AdminUsers() {
       role: editRole,
       branch_id: editRole === 'admin' ? null : (editBranch || null),
       active: editActive,
+      is_marketing_operator: editMarketplace,
     }).eq('id', editing.id);
     setSaving(false);
 
@@ -101,9 +104,12 @@ export function AdminUsers() {
                     <td className="px-5 py-3 font-medium text-slate-900">{p.name}</td>
                     <td className="px-5 py-3 text-slate-600">{p.email}</td>
                     <td className="px-5 py-3">
-                      <Badge color={p.role === 'admin' ? 'orange' : p.role === 'supervisor' ? 'amber' : 'blue'}>
-                        {p.role === 'admin' ? 'Administrador' : p.role === 'supervisor' ? 'Supervisor' : 'Operador'}
-                      </Badge>
+                      <div className="flex items-center gap-1 flex-wrap">
+                        <Badge color={p.role === 'admin' ? 'orange' : p.role === 'supervisor' ? 'amber' : 'blue'}>
+                          {p.role === 'admin' ? 'Administrador' : p.role === 'supervisor' ? 'Supervisor' : 'Operador'}
+                        </Badge>
+                        {p.is_marketing_operator && <Badge color="orange">Marketplace</Badge>}
+                      </div>
                     </td>
                     <td className="px-5 py-3 text-slate-600">{branchName(p.branch_id)}</td>
                     <td className="px-5 py-3">
@@ -166,6 +172,20 @@ export function AdminUsers() {
             <label className="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" checked={editActive} onChange={(e) => setEditActive(e.target.checked)} className="w-4 h-4 rounded text-brand-600 focus:ring-brand-500" />
               <span className="text-sm text-slate-700">Usuário ativo</span>
+            </label>
+            <label className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editMarketplace}
+                onChange={(e) => setEditMarketplace(e.target.checked)}
+                className="w-4 h-4 mt-0.5 rounded text-orange-600 focus:ring-orange-500"
+              />
+              <span className="text-sm text-slate-700">
+                Operador <strong>Marketplace</strong>
+                <span className="block text-xs text-slate-400 mt-0.5">
+                  Comissão apurada à parte — não entra na regra de faixa (10/20/30%) do fechamento de bolão.
+                </span>
+              </span>
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="secondary" onClick={() => setEditing(null)}>Cancelar</Button>
