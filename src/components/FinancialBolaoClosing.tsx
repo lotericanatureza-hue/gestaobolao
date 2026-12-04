@@ -226,6 +226,16 @@ function operatorPercentageByTotal(total: number): number {
   return 30;
 }
 
+/** Marketplace: comissão à parte, não entra na regra de faixa. */
+function isMarketplace(profile: Profile | null | undefined): boolean {
+  return !!(profile as { is_marketing_operator?: boolean } | null)?.is_marketing_operator;
+}
+
+function operatorPctFor(profile: Profile | null | undefined, total: number): number {
+  if (isMarketplace(profile)) return 0;
+  return operatorPercentageByTotal(total);
+}
+
 export function FinancialBolaoClosing() {
   const { profile } = useAuth();
   const isAdmin = profile?.role === 'admin';
@@ -265,6 +275,9 @@ export function FinancialBolaoClosing() {
   const [manualGames, setManualGames] = useState<ManualGame[]>([{ id: crypto.randomUUID(), game: '', value: '', tarifa: '' }]);
   const [caixaTotals, setCaixaTotals] = useState({ total_done: 0, commission: 0, encalhe: 0 });
   const [summaryOperatorId, setSummaryOperatorId] = useState<string | null>(null);
+  // NOVO: encalhe opcional no fechamento
+  const [encalhe, setEncalhe] = useState('');
+  const [encalheNotes, setEncalheNotes] = useState('');
 
   useEffect(() => {
     void supabase.from('branches').select('*').order('name').then(({ data: rows }) => setBranches((rows ?? []) as Branch[]));
@@ -301,7 +314,7 @@ export function FinancialBolaoClosing() {
     }
     setLoading(false);
   }, [canManageAll, isAdmin, profile?.branch_id, selectedBranch]);
-  
+
   useEffect(() => { void refresh(); }, [refresh]);
 
   const kpiMonth = viewMode === 'month' ? month : filterDate.slice(0, 7);
@@ -319,7 +332,7 @@ export function FinancialBolaoClosing() {
       if (!profile?.branch_id) { setCaixaTotals({ total_done: 0, commission: 0, encalhe: 0 }); return; }
       q = q.eq('branch_id', profile.branch_id);
     } else if (selectedBranch) q = q.eq('branch_id', selectedBranch);
-    
+
     void q.then(({ data }) => {
       const rows = (data ?? []) as Pick<FinCaixaBolao, 'total_done' | 'commission' | 'encalhe'>[];
       setCaixaTotals({
@@ -337,14 +350,17 @@ export function FinancialBolaoClosing() {
     setStatus('open'); setError(''); setMessage('');
     setManualGames([{ id: crypto.randomUUID(), game: '', value: '', tarifa: '' }]);
     setTab('manual');
+    setEncalhe(''); setEncalheNotes(''); // NOVO
     setModalOpen(true);
   };
-  
+
   const openEdit = (closing: FinBolaoClosing) => {
     setEditing(closing); setClosingDate(closing.closing_date);
     setDrawDate(closing.items?.[0]?.draw_date ?? closing.closing_date);
     setOperatorId(closing.operator_id); setNotes(closing.notes ?? ''); setStatus(closing.status);
     setSourceName(closing.source_report_name ?? ''); setOcrText(closing.ocr_text ?? '');
+    setEncalhe(closing.encalhe != null && Number(closing.encalhe) !== 0 ? String(closing.encalhe) : '');
+    setEncalheNotes(closing.encalhe_notes ?? '');
     const manual = isManualClosing(closing);
     setManualGames(manual ? closingToManualGames(closing) : [{ id: crypto.randomUUID(), game: '', value: '', tarifa: '' }]);
     setTab(manual ? 'manual' : 'json');
@@ -365,7 +381,13 @@ export function FinancialBolaoClosing() {
   const totalTarifa = useMemo(() => manualGames.reduce((s, g) => s + (numberBR(g.tarifa) || 0), 0), [manualGames]);
   const grossValue = useMemo(() => totalValue + totalTarifa, [totalValue, totalTarifa]);
 
-  const autoOperatorPct = useMemo(() => operatorPercentageByTotal(grossValue), [grossValue]);
+  const selectedOperatorProfile = useMemo(
+    () => operators.find(o => o.id === (canManageAll ? operatorId : profile?.id ?? '')) ?? (canManageAll ? null : (profile ?? null)),
+    [operators, operatorId, canManageAll, profile]
+  );
+  const operatorIsMarketplace = isMarketplace(selectedOperatorProfile);
+
+  const autoOperatorPct = useMemo(() => operatorPctFor(selectedOperatorProfile, grossValue), [selectedOperatorProfile, grossValue]);
   const autoHousePct = useMemo(() => 100 - autoOperatorPct, [autoOperatorPct]);
 
   const houseAmount = useMemo(() => totalTarifa > 0 ? (totalTarifa * autoHousePct / 100) : 0, [totalTarifa, autoHousePct]);
@@ -394,7 +416,7 @@ export function FinancialBolaoClosing() {
       setMessage(`${parsed.jogos.length} jogos importados. Confira a validação e os totais.`);
     } catch (e) { setError(e instanceof Error ? e.message : 'JSON inválido.'); }
   };
-  
+
   const runOcr = async (files: File[]) => {
     setBusy(true); setError(''); setMessage('Lendo comprovante...');
     let worker: Awaited<ReturnType<typeof createWorker>> | null = null;
@@ -443,7 +465,7 @@ export function FinancialBolaoClosing() {
     } catch (e) { setError(e instanceof Error ? e.message : 'Falha ao ler as fotos.'); }
     finally { if (worker) await worker.terminate(); setBusy(false); }
   };
-  
+
   const issues = useMemo(() => data ? validation(data) : [], [data]);
   const validManualGames = useMemo(() => manualGames.filter(g => g.game.trim() && (numberBR(g.value) || 0) > 0 && (numberBR(g.tarifa) || 0) > 0), [manualGames]);
 
@@ -460,6 +482,7 @@ export function FinancialBolaoClosing() {
     if (!selectedOperator || !branchId) { setError('Selecione um operador vinculado a uma filial.'); return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(closingDate)) { setError('Informe a data do fechamento.'); return; }
     setBusy(true); setError('');
+    const encalheValue = numberBR(encalhe) || 0;
     let payload: Record<string, unknown>;
     if (tab === 'manual') {
       const items = manualGamesToItems(validManualGames, closingDate);
@@ -474,12 +497,13 @@ export function FinancialBolaoClosing() {
         house_percentage: autoHousePct, operator_percentage: autoOperatorPct,
         house_amount: houseAmount, operator_amount: operatorAmount,
         source_report_name: null, ocr_text: null,
+        encalhe: encalheValue, encalhe_notes: encalheNotes.trim() || null,
       };
     } else {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(drawDate)) { setError('Informe a data do sorteio.'); setBusy(false); return; }
       const parsed = data as Extracao;
       const jsonTotal = parsed.resumo.valor_total_com_taxas;
-      const jsonOperatorPct = operatorPercentageByTotal(jsonTotal);
+      const jsonOperatorPct = operatorPctFor(selectedOperatorProfile, jsonTotal);
       const jsonHousePct = 100 - jsonOperatorPct;
       const jsonOperatorAmount = parsed.resumo.valor_total_taxas * jsonOperatorPct / 100;
       const jsonHouseAmount = parsed.resumo.valor_total_taxas * jsonHousePct / 100;
@@ -495,6 +519,7 @@ export function FinancialBolaoClosing() {
         bolao_date: drawDate, bolao_game: '', bolao_contest: '', bolao_value: null, bolao_tarifa: null,
         house_percentage: jsonHousePct, operator_percentage: jsonOperatorPct,
         house_amount: jsonHouseAmount, operator_amount: jsonOperatorAmount,
+        encalhe: encalheValue, encalhe_notes: encalheNotes.trim() || null,
       };
     }
     const result = editing ? await supabase.from('fin_bolao_closing').update(payload).eq('id', editing.id)
@@ -503,25 +528,25 @@ export function FinancialBolaoClosing() {
     if (result.error) { setError(result.error.message); return; }
     setModalOpen(false); await refresh();
   };
-  
+
   const remove = async (closing: FinBolaoClosing) => {
     if (!window.confirm(`Excluir fechamento de ${formatDateBR(closing.closing_date)}?`)) return;
     const { error: err } = await supabase.from('fin_bolao_closing').delete().eq('id', closing.id);
     if (err) setError(err.message); else await refresh();
   };
-  
+
   const toggle = async (closing: FinBolaoClosing) => {
     const { error: err } = await supabase.from('fin_bolao_closing').update({ status: closing.status === 'open' ? 'closed' : 'open' }).eq('id', closing.id);
     if (err) setError(err.message); else await refresh();
   };
-  
+
   const visible = closings.filter(c => viewMode === 'day' ? c.closing_date === filterDate : c.closing_date.startsWith(month));
   const total = visible.reduce((s, c) => s + Number(c.total_value ?? 0), 0);
   const totalHouse = visible.reduce((s, c) => s + Number(c.house_amount ?? 0), 0);
   const totalOperator = visible.reduce((s, c) => s + Number(c.operator_amount ?? 0), 0);
 
-  type DayGroup = { date: string; closings: FinBolaoClosing[]; total: number; tarifa: number; house: number; operator: number; games: { game: string; value: number; tarifa: number; drawDate: string }[] };
-  type OperatorGroup = { operatorId: string; operator: Profile | null; days: DayGroup[]; valor: number; tarifa: number; gross: number; house: number; operatorAmount: number; count: number };
+  type DayGroup = { date: string; closings: FinBolaoClosing[]; total: number; tarifa: number; house: number; operator: number; encalhe: number; games: { game: string; value: number; tarifa: number; drawDate: string }[] };
+  type OperatorGroup = { operatorId: string; operator: Profile | null; days: DayGroup[]; valor: number; tarifa: number; gross: number; house: number; operatorAmount: number; count: number; encalhe: number; isMarketplace: boolean };
   type BranchGroup = { branchId: string; branch: Branch | null; operators: OperatorGroup[]; total: number; house: number; operatorAmount: number; count: number };
 
   const byBranch = useMemo<BranchGroup[]>(() => {
@@ -532,8 +557,12 @@ export function FinancialBolaoClosing() {
       bg.total += Number(c.total_value ?? 0);
       bg.count += 1;
       let og = bg.operators.find(o => o.operatorId === c.operator_id);
-      if (!og) { og = { operatorId: c.operator_id, operator: (c.operator as Profile | null) ?? null, days: [], valor: 0, tarifa: 0, gross: 0, house: 0, operatorAmount: 0, count: 0 }; bg.operators.push(og); }
-      
+      if (!og) {
+        const opProfile = (c.operator as Profile | null) ?? null;
+        og = { operatorId: c.operator_id, operator: opProfile, days: [], valor: 0, tarifa: 0, gross: 0, house: 0, operatorAmount: 0, count: 0, encalhe: 0, isMarketplace: isMarketplace(opProfile) };
+        bg.operators.push(og);
+      }
+
       let opValor = 0;
       let opTarifa = 0;
       if (isManualClosing(c)) {
@@ -549,14 +578,16 @@ export function FinancialBolaoClosing() {
       og.tarifa += opTarifa;
       og.gross += (opValor + opTarifa);
       og.count += 1;
-      
+      og.encalhe += Number(c.encalhe ?? 0);
+
       let dg = og.days.find(d => d.date === c.closing_date);
-      if (!dg) { dg = { date: c.closing_date, closings: [], total: 0, tarifa: 0, house: 0, operator: 0, games: [] }; og.days.push(dg); }
+      if (!dg) { dg = { date: c.closing_date, closings: [], total: 0, tarifa: 0, house: 0, operator: 0, encalhe: 0, games: [] }; og.days.push(dg); }
       dg.closings.push(c);
       dg.total += Number(c.total_value ?? 0);
       dg.tarifa += Number(c.total_fee ?? 0);
       dg.house += Number(c.house_amount ?? 0);
       dg.operator += Number(c.operator_amount ?? 0);
+      dg.encalhe += Number(c.encalhe ?? 0);
       if (isManualClosing(c)) dg.games.push(...closingToManualGames(c).map(g => ({ game: g.game, value: numberBR(g.value) || 0, tarifa: numberBR(g.tarifa) || 0, drawDate: c.bolao_date ?? c.closing_date })));
       else dg.games.push(...(c.items ?? []).map(item => ({ game: item.modality ?? item.product_name ?? '', value: Number(item.quota_value ?? 0), tarifa: Number(item.fee_value ?? 0), drawDate: item.draw_date ?? c.closing_date })));
     }
@@ -564,15 +595,18 @@ export function FinancialBolaoClosing() {
       bg.operators.sort((a, b) => (a.operator?.name ?? '').localeCompare(b.operator?.name ?? ''));
       for (const og of bg.operators) {
         og.days.sort((a, b) => b.date.localeCompare(a.date));
-        
-        // RECALCULA A COMISSÃO DO OPERADOR INTEIRO BASEADO NA REGRA DO MÊS
-        const gross = og.gross;
-        const pct = operatorPercentageByTotal(gross);
-        
-        og.operatorAmount = og.tarifa * (pct / 100);
-        og.house = og.tarifa * ((100 - pct) / 100);
+
+        // Marketplace: comissão à parte — não calcula aqui
+        if (og.isMarketplace) {
+          og.operatorAmount = 0;
+          og.house = og.tarifa;
+        } else {
+          const gross = og.gross;
+          const pct = operatorPercentageByTotal(gross);
+          og.operatorAmount = og.tarifa * (pct / 100);
+          og.house = og.tarifa * ((100 - pct) / 100);
+        }
       }
-      // Recalcula os totais da filial com base nos operadores recalculados
       bg.house = bg.operators.reduce((s, o) => s + o.house, 0);
       bg.operatorAmount = bg.operators.reduce((s, o) => s + o.operatorAmount, 0);
     }
@@ -583,16 +617,17 @@ export function FinancialBolaoClosing() {
 
   const monthSummary = useMemo(() => {
     if (!summaryOperatorId) return null;
-    
+
     const op = operators.find(p => p.id === summaryOperatorId)
       ?? (closings.find(c => c.operator_id === summaryOperatorId)?.operator as Profile | undefined) ?? null;
-    
+
     const list = closings.filter(c => c.operator_id === summaryOperatorId && c.closing_date.startsWith(kpiMonth));
-    
+
     let sumValor = 0;
     let sumTarifa = 0;
+    let sumEncalhe = 0;
     const days = new Set<string>();
-    
+
     for (const c of list) {
       let cValor = 0;
       let cTarifa = 0;
@@ -606,40 +641,30 @@ export function FinancialBolaoClosing() {
       }
       sumValor += cValor;
       sumTarifa += cTarifa;
+      sumEncalhe += Number(c.encalhe ?? 0);
       days.add(c.closing_date);
     }
 
     const gross = sumValor + sumTarifa;
-    const pct = operatorPercentageByTotal(gross);
-    const operatorAmount = sumTarifa * (pct / 100);
+    const opMarketplace = isMarketplace(op);
+    const pct = opMarketplace ? 0 : operatorPercentageByTotal(gross);
+    const operatorAmount = opMarketplace ? 0 : sumTarifa * (pct / 100);
     const houseAmount = sumTarifa * ((100 - pct) / 100);
 
-    const nextTier = gross <= 10000 ? 10000 : gross < 30000 ? 30000 : null;
-    
-    // Progresso da barra (0 a 30.000 total)
+    const nextTier = opMarketplace ? null : gross <= 10000 ? 10000 : gross < 30000 ? 30000 : null;
     const progress = Math.min(100, (gross / 30000) * 100);
-
     const missingForNext = nextTier ? nextTier - gross : 0;
 
-    return { 
-      op, 
-      list, 
-      days: Array.from(days).sort((a, b) => b.localeCompare(a)), 
-      valor: sumValor, 
-      tarifa: sumTarifa, 
-      gross, 
-      house: houseAmount, 
-      operatorAmount: operatorAmount, 
-      count: list.length, 
-      pct, 
-      progress, 
-      nextTier, 
-      missingForNext 
+    return {
+      op, list, days: Array.from(days).sort((a, b) => b.localeCompare(a)),
+      valor: sumValor, tarifa: sumTarifa, gross, house: houseAmount, operatorAmount,
+      count: list.length, pct, progress, nextTier, missingForNext,
+      encalhe: sumEncalhe, isMarketplace: opMarketplace,
     };
   }, [summaryOperatorId, closings, operators, kpiMonth]);
 
   if (loading && !closings.length) return <div className="flex justify-center py-20"><Spinner /></div>;
-  
+
   return <div>
     <PageHeader title="Fechamento de Bolão" subtitle="Cadastro de bolões por operador com vários jogos por dia e comissão automática sobre a tarifa"
       action={<div className="flex flex-wrap gap-2 items-center">
@@ -648,16 +673,16 @@ export function FinancialBolaoClosing() {
         {viewMode === 'day' ? <Input type="date" value={filterDate} onChange={setFilterDate} /> : <input type="month" value={month} onChange={e => setMonth(e.target.value)} className="rounded-lg border p-2" />}
         <Button onClick={openNew}><Camera size={17} /> Novo fechamento</Button>
       </div>} />
-      
+
     {error && !modalOpen && !configOpen && <p className="p-3 bg-red-50 text-red-700 rounded-lg mb-4">{error}</p>}
-    
+
     <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 mb-3">
       <Card className="p-4"><p>Fechamentos</p><strong>{visible.length}</strong></Card>
       <Card className="p-4"><p>Total geral</p><strong>R$ {formatBRL(total)}</strong></Card>
       <Card className="p-4"><p>Parte da casa</p><strong className="text-brand-700">R$ {formatBRL(totalHouse)}</strong></Card>
       <Card className="p-4"><p>Parte do operador</p><strong className="text-accent-700">R$ {formatBRL(totalOperator)}</strong></Card>
     </div>
-    
+
     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
       <Card className="p-4 border-l-4 border-l-brand-500">
         <p className="text-xs text-slate-400 uppercase tracking-wide">Caixa Bolão · Total feito</p>
@@ -672,7 +697,7 @@ export function FinancialBolaoClosing() {
         <strong className="text-lg text-red-600">R$ {formatBRL(caixaTotals.encalhe)}</strong>
       </Card>
     </div>
-    
+
     {!byBranch.length ? <Card><EmptyState icon={<FileJson size={42} />} title="Nenhum fechamento" description="Cadastre um bolão manualmente ou envie o comprovante." /> </Card> :
       <div className="space-y-4">{byBranch.map(bg => {
         const branchKey = bg.branchId;
@@ -691,6 +716,7 @@ export function FinancialBolaoClosing() {
                       onClick={e => { e.stopPropagation(); setSummaryOperatorId(og.operatorId); }}>
                       {og.operator?.name ?? 'Operador'}
                     </button>
+                    {og.isMarketplace && <Badge color="orange">Marketplace</Badge>}
                     <Badge color={allClosed ? 'blue' : 'amber'}>{allClosed ? 'Fechado' : 'Aberto'}</Badge>
                   </strong>
                   <span className="text-xs text-slate-500 flex flex-wrap items-center gap-3 mt-1">
@@ -698,7 +724,10 @@ export function FinancialBolaoClosing() {
                     <span className="font-medium">Tarifa: R$ {formatBRL(og.tarifa)}</span>
                     <span className="font-semibold text-slate-700">Faturamento Bruto: R$ {formatBRL(og.gross)}</span>
                     <span className="text-brand-600 font-medium">Casa: R$ {formatBRL(og.house)}</span>
-                    <span className="text-accent-600 font-medium">Comissão: R$ {formatBRL(og.operatorAmount)}</span>
+                    {og.isMarketplace
+                      ? <span className="text-orange-600 font-medium">Comissão: à parte (Marketplace)</span>
+                      : <span className="text-accent-600 font-medium">Comissão: R$ {formatBRL(og.operatorAmount)}</span>}
+                    {og.encalhe > 0 && <span className="text-red-600 font-medium">Encalhe: R$ {formatBRL(og.encalhe)}</span>}
                   </span>
                 </span>
               </span>
@@ -718,6 +747,7 @@ export function FinancialBolaoClosing() {
                       {dayAllClosed ? <Badge color="blue"><Lock size={12} className="mr-1" /> Fechado</Badge> : <Badge color="amber"><Unlock size={12} className="mr-1" /> Aberto</Badge>}
                       <span className="text-sm font-medium text-slate-700 flex items-center gap-1.5"><Calendar size={14} /> {formatDateBR(dg.date)}</span>
                       <Badge color="slate">{dg.games.length} jogo(s)</Badge>
+                      {dg.encalhe > 0 && <Badge color="red">Encalhe R$ {formatBRL(dg.encalhe)}</Badge>}
                     </span>
                     <span className="flex items-center gap-2">
                       <span className="text-sm text-slate-500">R$ {formatBRL(dg.total)}</span>
@@ -757,11 +787,14 @@ export function FinancialBolaoClosing() {
                       <div className="bg-brand-50 rounded-lg p-3 flex justify-between items-center"><span className="text-sm text-brand-600">Casa <span className="text-xs">(% da tarifa)</span></span><strong className="text-brand-700">R$ {formatBRL(dg.house)}</strong></div>
                       <div className="bg-accent-50 rounded-lg p-3 flex justify-between items-center"><span className="text-sm text-accent-600">Operador <span className="text-xs">(% da tarifa)</span></span><strong className="text-accent-700">R$ {formatBRL(dg.operator)}</strong></div>
                     </div>
+                    {dg.encalhe > 0 && <div className="bg-red-50 rounded-lg p-3 flex justify-between items-center"><span className="text-sm text-red-600">Encalhe</span><strong className="text-red-700">R$ {formatBRL(dg.encalhe)}</strong></div>}
                     {dg.closings.map(c => <div key={c.id} className="flex items-center justify-between border-t border-slate-200 pt-3">
                       <span className="text-xs text-slate-400">
                         {isManualClosing(c) ? <Badge color="green">Manual</Badge> : <Badge color="slate">Comprovante</Badge>}
                         {' '}R$ {formatBRL(Number(c.total_value ?? 0))}
                         {c.operator_percentage != null && <span className="ml-2">· Oper. {Number(c.operator_percentage)}%</span>}
+                        {Number(c.encalhe ?? 0) > 0 && <span className="ml-2 text-red-600">· Encalhe R$ {formatBRL(Number(c.encalhe ?? 0))}</span>}
+                        {c.encalhe_notes && <span className="ml-2 italic">{c.encalhe_notes}</span>}
                       </span>
                       {(isAdmin || (profile?.role === 'supervisor' && c.branch_id === profile?.branch_id) || c.operator_id === profile?.id) && <div className="flex gap-2">
                         <Button size="sm" variant="secondary" onClick={() => openEdit(c)}>Editar</Button>
@@ -814,6 +847,11 @@ export function FinancialBolaoClosing() {
           {canManageAll ? <Select label="Operador" value={operatorId} onChange={setOperatorId} options={operators.map(o => ({ value: o.id, label: o.name }))} placeholder="Selecione o operador" /> : <p className="text-sm"><span className="block text-sm font-medium text-slate-700 mb-1.5">Operador</span>{profile?.name}</p>}
         </div>
 
+        {/* NOVO: aviso de Marketplace no operador selecionado */}
+        {operatorIsMarketplace && <p className="text-sm text-orange-700 bg-orange-50 border border-orange-200 rounded-lg p-3">
+          Operador <strong>Marketplace</strong>: a comissão é apurada à parte e não entra no cálculo deste fechamento. A tarifa integral fica com a casa.
+        </p>}
+
         {tab === 'manual' ? <div className="space-y-4">
           <div className="space-y-2">
             {manualGames.map((g, idx) => <div key={g.id} className="rounded-lg border border-slate-200 p-3 space-y-3 bg-slate-50/50">
@@ -832,15 +870,22 @@ export function FinancialBolaoClosing() {
           {validManualGames.length > 0 && totalTarifa > 0 && <div className="rounded-lg border border-slate-200 p-4 space-y-2 bg-slate-50">
             <div className="flex justify-between text-sm"><span className="text-slate-600">Valor bruto (valor + tarifa de {validManualGames.length} jogo{validManualGames.length > 1 ? 's' : ''})</span><strong>R$ {formatBRL(grossValue)}</strong></div>
             <div className="flex justify-between text-sm"><span className="text-slate-600">Soma das tarifas</span><strong>R$ {formatBRL(totalTarifa)}</strong></div>
-            <div className="flex justify-between text-sm pt-2 border-t border-slate-200">
-              <span className="text-brand-600">Casa ({autoHousePct}% da tarifa)</span>
-              <strong className="text-brand-700">R$ {formatBRL(houseAmount)}</strong>
-            </div>
-            <div className="flex justify-between text-sm">
-              <span className="text-accent-600">Operador ({autoOperatorPct}% da tarifa)</span>
-              <strong className="text-accent-700">R$ {formatBRL(operatorAmount)}</strong>
-            </div>
-            <p className="text-xs text-slate-500">Faixa aplicada automaticamente pela soma: até R$ 10.000,00 = 10% · R$ 10.000,01 a R$ 29.999,99 = 20% · R$ 30.000,00+ = 30%</p>
+            {operatorIsMarketplace
+              ? <div className="flex justify-between text-sm pt-2 border-t border-slate-200">
+                  <span className="text-orange-600">Marketplace (comissão à parte)</span>
+                  <strong className="text-orange-700">Casa fica com R$ {formatBRL(totalTarifa)}</strong>
+                </div>
+              : <>
+                  <div className="flex justify-between text-sm pt-2 border-t border-slate-200">
+                    <span className="text-brand-600">Casa ({autoHousePct}% da tarifa)</span>
+                    <strong className="text-brand-700">R$ {formatBRL(houseAmount)}</strong>
+                  </div>
+                  <div className="flex justify-between text-sm">
+                    <span className="text-accent-600">Operador ({autoOperatorPct}% da tarifa)</span>
+                    <strong className="text-accent-700">R$ {formatBRL(operatorAmount)}</strong>
+                  </div>
+                  <p className="text-xs text-slate-500">Faixa aplicada automaticamente pela soma: até R$ 10.000,00 = 10% · R$ 10.000,01 a R$ 29.999,99 = 20% · R$ 30.000,00+ = 30%</p>
+                </>}
           </div>}
         </div> : <div className="space-y-4">
           <div className="flex flex-wrap gap-3 items-center">
@@ -862,18 +907,29 @@ export function FinancialBolaoClosing() {
             <p className="text-xs">Impresso no comprovante — cotas: {data.conferencia.total_impresso_cotas === null ? 'não encontrado' : `R$ ${formatBRL(data.conferencia.total_impresso_cotas)}`} · taxas: {data.conferencia.total_impresso_taxas === null ? 'não encontrado' : `R$ ${formatBRL(data.conferencia.total_impresso_taxas)}`}</p>
             {(() => {
               const total = data.resumo.valor_total_com_taxas;
-              const opPct = operatorPercentageByTotal(total);
+              const opPct = operatorPctFor(selectedOperatorProfile, total);
               const housePct = 100 - opPct;
               const opAmount = data.resumo.valor_total_taxas * opPct / 100;
-              const houseAmount = data.resumo.valor_total_taxas * housePct / 100;
+              const houseAmountLocal = data.resumo.valor_total_taxas * housePct / 100;
+              if (operatorIsMarketplace) {
+                return <div className="grid grid-cols-1 gap-3 pt-2">
+                  <div className="bg-orange-50 rounded-lg p-3 flex justify-between items-center"><span className="text-sm text-orange-600">Marketplace (comissão à parte)</span><strong className="text-orange-700">Casa fica com R$ {formatBRL(data.resumo.valor_total_taxas)}</strong></div>
+                </div>;
+              }
               return <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                <div className="bg-brand-50 rounded-lg p-3 flex justify-between items-center"><span className="text-sm text-brand-600">Casa ({housePct}% da tarifa)</span><strong className="text-brand-700">R$ {formatBRL(houseAmount)}</strong></div>
+                <div className="bg-brand-50 rounded-lg p-3 flex justify-between items-center"><span className="text-sm text-brand-600">Casa ({housePct}% da tarifa)</span><strong className="text-brand-700">R$ {formatBRL(houseAmountLocal)}</strong></div>
                 <div className="bg-accent-50 rounded-lg p-3 flex justify-between items-center"><span className="text-sm text-accent-600">Operador ({opPct}% da tarifa)</span><strong className="text-accent-700">R$ {formatBRL(opAmount)}</strong></div>
               </div>;
             })()}
             {issues.length ? <div className="text-sm text-red-700"><strong>Conferência pendente:</strong><ul className="list-disc pl-5">{issues.map((x, i) => <li key={i}>{x}</li>)}</ul></div> : <p className="text-sm text-green-700 font-semibold">Totais conferidos. JSON pronto para fechamento.</p>}
           </div>}
         </div>}
+
+        {/* NOVO: encalhe opcional */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Input label="Encalhe (R$) — opcional" type="number" step="0.01" min={0} value={encalhe} onChange={setEncalhe} placeholder="0,00" />
+          <Input label="Observação do encalhe — opcional" value={encalheNotes} onChange={setEncalheNotes} placeholder="Ex.: jogo X não vendido" />
+        </div>
 
         <Input label="Observações" value={notes} onChange={setNotes} />
         <Select label="Status" value={status} onChange={v => setStatus(v as 'open' | 'closed')} options={[{ value: 'open', label: 'Aberto' }, { value: 'closed', label: 'Fechado' }]} />
@@ -890,41 +946,45 @@ export function FinancialBolaoClosing() {
           <Card className="p-3"><p className="text-xs text-slate-400">Faturamento Bruto</p><strong>R$ {formatBRL(monthSummary.gross)}</strong></Card>
           <Card className="p-3"><p className="text-xs text-slate-400">Tarifas</p><strong>R$ {formatBRL(monthSummary.tarifa)}</strong></Card>
           <Card className="p-3"><p className="text-xs text-slate-400">Casa</p><strong className="text-brand-700">R$ {formatBRL(monthSummary.house)}</strong></Card>
-          <Card className="p-3"><p className="text-xs text-slate-400">Comissão do operador</p><strong className="text-accent-700">R$ {formatBRL(monthSummary.operatorAmount)}</strong></Card>
-          <Card className="p-3"><p className="text-xs text-slate-400">Faixa de comissão</p><strong className="text-accent-700">{monthSummary.pct}%</strong></Card>
+          <Card className="p-3"><p className="text-xs text-slate-400">Comissão do operador</p><strong className="text-accent-700">{monthSummary.isMarketplace ? 'À parte' : `R$ ${formatBRL(monthSummary.operatorAmount)}`}</strong></Card>
+          <Card className="p-3"><p className="text-xs text-slate-400">Faixa de comissão</p><strong className="text-accent-700">{monthSummary.isMarketplace ? 'Marketplace' : `${monthSummary.pct}%`}</strong></Card>
+          {monthSummary.encalhe > 0 && <Card className="p-3"><p className="text-xs text-slate-400">Encalhe</p><strong className="text-red-600">R$ {formatBRL(monthSummary.encalhe)}</strong></Card>}
         </div>
-        <div className="rounded-lg border border-slate-200 p-4">
-          <div className="flex justify-between items-center mb-2">
-            <span className="text-sm font-medium text-slate-700">Progresso da comissão ({monthSummary.pct}% da tarifa)</span>
-            {monthSummary.nextTier
-              ? <span className="text-xs text-slate-400">Faltam R$ {formatBRL(monthSummary.missingForNext)} para {monthSummary.nextTier >= 30000 ? '30%' : '20%'}</span>
-              : <Badge color="green">Faixa máxima atingida</Badge>}
-          </div>
-          
-          <div className="relative pt-1">
-            <div className="flex mb-2 items-center justify-between">
-              <div>
-                <span className="text-xs font-semibold inline-block py-1 px-2 uppercase rounded-full text-brand-600 bg-brand-200">
-                  R$ {formatBRL(monthSummary.gross)} Faturados
-                </span>
+        {monthSummary.isMarketplace
+          ? <p className="text-sm text-orange-700 bg-orange-50 border border-orange-200 rounded-lg p-3">
+              Operador <strong>Marketplace</strong>: comissão apurada em módulo separado. Aqui só entram os valores de venda e tarifa.
+            </p>
+          : <div className="rounded-lg border border-slate-200 p-4">
+              <div className="flex justify-between items-center mb-2">
+                <span className="text-sm font-medium text-slate-700">Progresso da comissão ({monthSummary.pct}% da tarifa)</span>
+                {monthSummary.nextTier
+                  ? <span className="text-xs text-slate-400">Faltam R$ {formatBRL(monthSummary.missingForNext)} para {monthSummary.nextTier >= 30000 ? '30%' : '20%'}</span>
+                  : <Badge color="green">Faixa máxima atingida</Badge>}
               </div>
-              <div className="text-right">
-                <span className="text-xs font-semibold inline-block text-brand-600">
-                  {monthSummary.progress.toFixed(0)}% do total
-                </span>
+              <div className="relative pt-1">
+                <div className="flex mb-2 items-center justify-between">
+                  <div>
+                    <span className="text-xs font-semibold inline-block py-1 px-2 uppercase rounded-full text-brand-600 bg-brand-200">
+                      R$ {formatBRL(monthSummary.gross)} Faturados
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-xs font-semibold inline-block text-brand-600">
+                      {monthSummary.progress.toFixed(0)}% do total
+                    </span>
+                  </div>
+                </div>
+                <div className="overflow-hidden h-4 mb-4 text-xs flex rounded bg-slate-200">
+                  <div style={{ width: `${monthSummary.progress}%` }} className={`shadow-none flex flex-col text-center whitespace-nowrap text-white justify-center transition-all ${monthSummary.pct >= 30 ? 'bg-emerald-500' : monthSummary.pct >= 20 ? 'bg-accent-500' : 'bg-brand-500'}`}></div>
+                </div>
+                <div className="flex justify-between text-xs text-slate-400">
+                  <span>R$ 0</span>
+                  <span className={monthSummary.gross >= 10000 ? 'font-bold text-accent-600' : ''}>R$ 10k (20%)</span>
+                  <span className={monthSummary.gross >= 30000 ? 'font-bold text-emerald-600' : ''}>R$ 30k (30%)</span>
+                </div>
               </div>
-            </div>
-            <div className="overflow-hidden h-4 mb-4 text-xs flex rounded bg-slate-200">
-              <div style={{ width: `${monthSummary.progress}%` }} className={`shadow-none flex flex-col text-center whitespace-nowrap text-white justify-center transition-all ${monthSummary.pct >= 30 ? 'bg-emerald-500' : monthSummary.pct >= 20 ? 'bg-accent-500' : 'bg-brand-500'}`}></div>
-            </div>
-            <div className="flex justify-between text-xs text-slate-400">
-              <span>R$ 0</span>
-              <span className={monthSummary.gross >= 10000 ? 'font-bold text-accent-600' : ''}>R$ 10k (20%)</span>
-              <span className={monthSummary.gross >= 30000 ? 'font-bold text-emerald-600' : ''}>R$ 30k (30%)</span>
-            </div>
-          </div>
-          <p className="text-xs text-slate-400 mt-3">Regra: Até R$ 10.000 = 10% · De R$ 10.000,01 a R$ 29.999,99 = 20% · A partir de R$ 30.000 = 30%</p>
-        </div>
+              <p className="text-xs text-slate-400 mt-3">Regra: Até R$ 10.000 = 10% · De R$ 10.000,01 a R$ 29.999,99 = 20% · A partir de R$ 30.000 = 30%</p>
+            </div>}
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -933,6 +993,7 @@ export function FinancialBolaoClosing() {
                 <th className="px-2 py-2 font-medium text-right">Valor</th>
                 <th className="px-2 py-2 font-medium text-right">Tarifa</th>
                 <th className="px-2 py-2 font-medium text-right">Bruto</th>
+                <th className="px-2 py-2 font-medium text-right">Encalhe</th>
                 <th className="px-2 py-2 font-medium text-right">Casa</th>
                 <th className="px-2 py-2 font-medium text-right">Comissão</th>
                 <th className="px-2 py-2 font-medium">Status</th>
@@ -955,8 +1016,9 @@ export function FinancialBolaoClosing() {
                   <td className="px-2 py-2 text-right">R$ {formatBRL(cValor)}</td>
                   <td className="px-2 py-2 text-right">R$ {formatBRL(cTarifa)}</td>
                   <td className="px-2 py-2 text-right font-medium">R$ {formatBRL(cValor + cTarifa)}</td>
+                  <td className="px-2 py-2 text-right text-red-600">{Number(c.encalhe ?? 0) > 0 ? `R$ ${formatBRL(Number(c.encalhe ?? 0))}` : '—'}</td>
                   <td className="px-2 py-2 text-right text-brand-700">R$ {formatBRL(Number(c.house_amount ?? 0))}</td>
-                  <td className="px-2 py-2 text-right text-accent-700">R$ {formatBRL(Number(c.operator_amount ?? 0))}</td>
+                  <td className="px-2 py-2 text-right text-accent-700">{monthSummary.isMarketplace ? 'À parte' : `R$ ${formatBRL(Number(c.operator_amount ?? 0))}`}</td>
                   <td className="px-2 py-2"><Badge color={c.status === 'closed' ? 'blue' : 'amber'}>{c.status === 'closed' ? 'Fechado' : 'Aberto'}</Badge></td>
                 </tr>;
               })}
@@ -965,8 +1027,9 @@ export function FinancialBolaoClosing() {
                 <td className="px-2 py-2 text-right">R$ {formatBRL(monthSummary.valor)}</td>
                 <td className="px-2 py-2 text-right">R$ {formatBRL(monthSummary.tarifa)}</td>
                 <td className="px-2 py-2 text-right">R$ {formatBRL(monthSummary.gross)}</td>
+                <td className="px-2 py-2 text-right">{monthSummary.encalhe > 0 ? `R$ ${formatBRL(monthSummary.encalhe)}` : '—'}</td>
                 <td className="px-2 py-2 text-right">R$ {formatBRL(monthSummary.house)}</td>
-                <td className="px-2 py-2 text-right">R$ {formatBRL(monthSummary.operatorAmount)}</td>
+                <td className="px-2 py-2 text-right">{monthSummary.isMarketplace ? 'À parte' : `R$ ${formatBRL(monthSummary.operatorAmount)}`}</td>
                 <td></td>
               </tr>
             </tbody>
