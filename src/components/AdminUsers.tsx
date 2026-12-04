@@ -126,7 +126,7 @@ export function AdminUsers() {
             <Input
               label="Nome"
               value={editName}
-              onChange={(e) => setEditName(e.target.value)}
+              onChange={setEditName}
               placeholder="Nome do usuário"
             />
             <div>
