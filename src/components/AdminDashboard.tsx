@@ -60,10 +60,10 @@ function summarizeProducts(boloes: Bolao[]): ProductSummary[] {
 interface OperatorStats {
   operator: Profile; kpis: BolaoKpis; allocations: BolaoOperatorAllocation[];
   monthlySalesValue: number; commission: number;
-  specialSalesValue: number; specialCommission: number; totalCommission: number;
 }
 
 type TabKey = 'operadores' | 'produtos' | 'filiais' | 'dias';
+type Category = 'normal' | 'especial';
 
 const DAY_PAGE_SIZE = 7;
 const TOP_OPERATORS = 5;
@@ -86,6 +86,7 @@ export function AdminDashboard() {
   const [loading, setLoading] = useState(true);
 
   const [tab, setTab] = useState<TabKey>('operadores');
+  const [category, setCategory] = useState<Category>('normal'); // normais x loterias especiais (ex.: Mega da Virada)
   const [branchFilter, setBranchFilter] = useState<string>('all'); // 'all' ou id da filial
   const [goalEditing, setGoalEditing] = useState(false);
   const [goalInput, setGoalInput] = useState('');
@@ -102,6 +103,10 @@ export function AdminDashboard() {
   const currentMonthLabel = monthNames[now.getMonth()] + ' ' + now.getFullYear();
   const currentMonthKey = monthKeyOf(now);
   const todayKey = dayKeyOf(now);
+  const isSpecialView = category === 'especial';
+  // Meta própria por categoria, na mesma tabela monthly_goals (sufixo na chave). Especial começa sem meta (0).
+  const goalKey = isSpecialView ? `${currentMonthKey}-especial` : currentMonthKey;
+  const inCategory = (b: Bolao) => (b.product?.special === true) === isSpecialView;
 
   const fetchData = useCallback(async () => {
     const [{ data: boloes }, { data: branchList }, { data: opList }, { data: allocList }, { data: baList }, { data: goalsData }] = await Promise.all([
@@ -147,7 +152,7 @@ export function AdminDashboard() {
 
   const getMonthGoal = (monthKey: string): number => {
     const g = monthlyGoals.find((mg) => mg.month_key === monthKey);
-    return g ? Number(g.goal_amount) : DEFAULT_GOAL;
+    return g ? Number(g.goal_amount) : monthKey.endsWith('-especial') ? 0 : DEFAULT_GOAL;
   };
 
   const saveGoal = async () => {
@@ -157,7 +162,7 @@ export function AdminDashboard() {
     setGoalError(null);
     const { error } = await supabase
       .from('monthly_goals')
-      .upsert({ month_key: currentMonthKey, goal_amount: amount, updated_by: profile?.id ?? null }, { onConflict: 'month_key' });
+      .upsert({ month_key: goalKey, goal_amount: amount, updated_by: profile?.id ?? null }, { onConflict: 'month_key' });
     setGoalSaving(false);
     if (error) { setGoalError(error.message); return; }
     setGoalEditing(false);
@@ -165,7 +170,7 @@ export function AdminDashboard() {
   };
 
   const startGoalEdit = () => {
-    setGoalInput(String(getMonthGoal(currentMonthKey)));
+    setGoalInput(String(getMonthGoal(goalKey)));
     setGoalError(null);
     setGoalEditing(true);
   };
@@ -181,14 +186,15 @@ export function AdminDashboard() {
   // Filtro de filial: bolões pela filial do bolão; operadores pela filial do operador.
   const isFiltered = branchFilter !== 'all';
   const selectedBranchName = isFiltered ? branchName(branchFilter) : 'Todas as filiais';
-  const scopedBoloes = isFiltered ? allBoloes.filter((b) => b.branch_id === branchFilter) : allBoloes;
+  const categoryBoloes = allBoloes.filter(inCategory);
+  const scopedBoloes = isFiltered ? categoryBoloes.filter((b) => b.branch_id === branchFilter) : categoryBoloes;
   const scopedOperators = isFiltered ? operators.filter((o) => o.branch_id === branchFilter) : operators;
 
-  const groupMonthSales = computeBolaoKpis(allBoloes.filter((b) => monthKeyOf(new Date(b.created_at)) === currentMonthKey)).vendido.value;
+  const groupMonthSales = computeBolaoKpis(categoryBoloes.filter((b) => monthKeyOf(new Date(b.created_at)) === currentMonthKey)).vendido.value;
   const monthBoloes = scopedBoloes.filter((b) => monthKeyOf(new Date(b.created_at)) === currentMonthKey);
   const monthKpis = computeBolaoKpis(monthBoloes);
   const monthSales = monthKpis.vendido.value;
-  const goal = getMonthGoal(currentMonthKey);
+  const goal = getMonthGoal(goalKey);
   const goalProgress = goal > 0 ? Math.min(100, (monthSales / goal) * 100) : 0;
   const goalRemaining = Math.max(0, goal - monthSales);
   const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
@@ -202,7 +208,7 @@ export function AdminDashboard() {
   const productSummary = summarizeProducts(monthBoloes);
 
   const branchSummary = (isFiltered ? branches.filter((br) => br.id === branchFilter) : branches).map((br) => {
-    const brAllocs = branchAllocations.filter((ba) => ba.branch_id === br.id);
+    const brAllocs = branchAllocations.filter((ba) => ba.branch_id === br.id && ba.bolao && inCategory(ba.bolao));
     return {
       branch: br,
       bolaoCount: brAllocs.length,
@@ -213,24 +219,16 @@ export function AdminDashboard() {
   }).sort((a, b) => b.totalValue - a.totalValue);
 
   const operatorStats: OperatorStats[] = scopedOperators.map((op) => {
-    const opAllocations = allocations.filter((a) => a.operator_id === op.id);
-    const monthlyAllocs = opAllocations.filter((a) => a.bolao && monthKeyOf(new Date(a.bolao.created_at)) === currentMonthKey);
-    // Loterias especiais (ex.: Mega da Virada) têm ranking separado, com comissão fixa de 40%.
-    const normalAllocs = monthlyAllocs.filter((a) => a.bolao?.product?.special !== true);
-    const specialAllocs = monthlyAllocs.filter((a) => a.bolao?.product?.special === true);
-    const sumSales = (list: BolaoOperatorAllocation[]) => list.reduce((s, a) => a.bolao ? s + perShare(a.bolao) * a.shares_sold : s, 0);
-    const sumFee = (list: BolaoOperatorAllocation[]) => list.reduce((s, a) => a.bolao ? s + Number(a.bolao.service_fee) * a.shares_sold : s, 0);
-    const monthlySalesValue = sumSales(normalAllocs);
-    const specialSalesValue = sumSales(specialAllocs);
-    const commission = calculateTieredCommission(monthlySalesValue, sumFee(normalAllocs));
-    const specialCommission = calculateSpecialCommission(sumFee(specialAllocs));
-    return {
-      operator: op, kpis: computeAllocationKpis(opAllocations), allocations: opAllocations,
-      monthlySalesValue, commission, specialSalesValue, specialCommission, totalCommission: commission + specialCommission,
-    };
+    const opAllocations = allocations.filter((a) => a.operator_id === op.id && a.bolao && inCategory(a.bolao));
+    const monthlyAllocs = opAllocations.filter((a) => monthKeyOf(new Date(a.bolao!.created_at)) === currentMonthKey);
+    const monthlySalesValue = monthlyAllocs.reduce((s, a) => s + perShare(a.bolao!) * a.shares_sold, 0);
+    const monthlyFee = monthlyAllocs.reduce((s, a) => s + Number(a.bolao!.service_fee) * a.shares_sold, 0);
+    // Normais: comissão escalonada por tier. Especiais: 40% fixo sobre a taxa de serviço.
+    const commission = isSpecialView ? calculateSpecialCommission(monthlyFee) : calculateTieredCommission(monthlySalesValue, monthlyFee);
+    return { operator: op, kpis: computeAllocationKpis(opAllocations), allocations: opAllocations, monthlySalesValue, commission };
   })
     .filter((s) => s.kpis.gerado.count > 0)
-    .sort((a, b) => (b.monthlySalesValue + b.specialSalesValue) - (a.monthlySalesValue + a.specialSalesValue));
+    .sort((a, b) => b.monthlySalesValue - a.monthlySalesValue);
 
   const visibleOperators = showAllOperators ? operatorStats : operatorStats.slice(0, TOP_OPERATORS);
 
@@ -251,7 +249,19 @@ export function AdminDashboard() {
     <div>
       <PageHeader title="Dashboard" subtitle={`Mega Bolão Brasil · ${currentMonthLabel}`} />
 
-      <div className="flex items-center justify-end gap-2 mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div className="inline-flex p-1 bg-slate-100 rounded-lg">
+          {([['normal', 'Loterias normais'], ['especial', 'Loterias especiais']] as const).map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => { setCategory(key); setGoalEditing(false); setGoalError(null); setDayPage(0); setExpandedDayKey(null); setExpandedOperatorId(null); setShowAllOperators(false); }}
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${category === key ? 'bg-white shadow-sm ' + (key === 'especial' ? 'text-amber-700' : 'text-brand-700') : 'text-slate-500 hover:text-slate-800'}`}
+            >
+              {key === 'especial' && <Sparkles size={14} />}{label}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
         <label htmlFor="branch-filter" className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-slate-400">
           <Store size={14} /> Filial
         </label>
@@ -263,6 +273,7 @@ export function AdminDashboard() {
           <option value="all">Todas as filiais</option>
           {branches.map((br) => <option key={br.id} value={br.id}>{br.name}</option>)}
         </select>
+        </div>
       </div>
 
       {/* 1 ▸ Meta do mês + Hoje */}
@@ -270,12 +281,12 @@ export function AdminDashboard() {
         <Card className="p-5 lg:col-span-2">
           <div className="flex items-start justify-between gap-4 mb-4">
             <div>
-              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Vendido no mês{isFiltered ? ` · ${selectedBranchName}` : ''}</p>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Vendido no mês{isSpecialView ? ' · Especiais' : ''}{isFiltered ? ` · ${selectedBranchName}` : ''}</p>
               <p className="text-3xl font-bold text-brand-950 mt-1">R$ {formatBRL(monthSales)}</p>
             </div>
             <div className={`text-right ${isFiltered ? 'hidden' : ''}`}>
               <div className="flex items-center gap-2 justify-end">
-                <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Meta</p>
+                <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Meta{isSpecialView ? ' especial' : ''}</p>
                 {isAdmin && !goalEditing && (
                   <button onClick={startGoalEdit} className="text-slate-400 hover:text-brand-600 transition-colors" title="Editar meta">
                     <Pencil size={14} />
@@ -308,9 +319,11 @@ export function AdminDashboard() {
                 {groupMonthSales > 0 ? ((monthSales / groupMonthSales) * 100).toFixed(1) : '0.0'}% das vendas do grupo no mês (R$ {formatBRL(groupMonthSales)}) · a meta é do grupo todo
               </span>
             ) : (<>
-            <span className="font-semibold text-slate-700">{goalProgress.toFixed(1)}% da meta</span>
+            <span className="font-semibold text-slate-700">{goal > 0 ? `${goalProgress.toFixed(1)}% da meta` : 'Meta não definida'}</span>
             <span className="text-slate-500">
-              {goalRemaining === 0
+              {goal === 0
+                ? (isAdmin ? 'Use o lápis para definir a meta' : '')
+                : goalRemaining === 0
                 ? 'Meta batida'
                 : `Faltam R$ ${formatBRL(goalRemaining)} · ≈ R$ ${formatBRL(neededPerDay)}/dia nos ${pluralize(daysLeft, 'dia restante', 'dias restantes')}`}
             </span>
@@ -371,7 +384,7 @@ export function AdminDashboard() {
                   <tr className="text-left text-slate-500 border-b border-slate-100 bg-slate-50">
                     <th className="px-5 py-3 font-medium">Operador</th>
                     <th className="px-5 py-3 font-medium text-right">Vendas no mês</th>
-                    <th className="px-5 py-3 font-medium text-right">Tier</th>
+                    <th className="px-5 py-3 font-medium text-right">{isSpecialView ? 'Taxa' : 'Tier'}</th>
                     <th className="px-5 py-3 font-medium text-right">Comissão</th>
                     <th className="px-5 py-3 font-medium text-right">Em aberto</th>
                   </tr>
@@ -383,7 +396,6 @@ export function AdminDashboard() {
                     const rate = getCommissionRate(s.monthlySalesValue);
                     const tierLabel = rate === 0.10 ? '10%' : rate === 0.20 ? '20%' : '30%';
                     const tierColor = rate === 0.10 ? 'slate' : rate === 0.20 ? 'amber' : 'green';
-                    const hasSpecial = s.specialSalesValue > 0;
                     return (
                       <Fragment key={op.id}>
                         <tr onClick={() => setExpandedOperatorId(isExpanded ? null : op.id)} className="border-b border-slate-50 hover:bg-slate-50 transition-colors cursor-pointer">
@@ -397,17 +409,11 @@ export function AdminDashboard() {
                               {isExpanded ? <ChevronDown size={16} className="text-slate-400 shrink-0" /> : <ChevronRight size={16} className="text-slate-400 shrink-0" />}
                             </div>
                           </td>
+                          <td className="px-5 py-3 text-right font-semibold text-brand-700">R$ {formatBRL(s.monthlySalesValue)}</td>
                           <td className="px-5 py-3 text-right">
-                            <p className="font-semibold text-brand-700">R$ {formatBRL(s.monthlySalesValue)}</p>
-                            {hasSpecial && (
-                              <p className="text-xs text-amber-600 flex items-center justify-end gap-1"><Sparkles size={11} /> + R$ {formatBRL(s.specialSalesValue)} especiais</p>
-                            )}
+                            {isSpecialView ? <Badge color="amber">40% fixo</Badge> : <Badge color={tierColor}>{tierLabel}</Badge>}
                           </td>
-                          <td className="px-5 py-3 text-right"><Badge color={tierColor}>{tierLabel}</Badge></td>
-                          <td className="px-5 py-3 text-right">
-                            <p className="font-semibold text-emerald-600">R$ {formatBRL(s.totalCommission)}</p>
-                            {hasSpecial && <p className="text-xs text-slate-400">R$ {formatBRL(s.commission)} + R$ {formatBRL(s.specialCommission)}</p>}
-                          </td>
+                          <td className="px-5 py-3 text-right font-semibold text-emerald-600">R$ {formatBRL(s.commission)}</td>
                           <td className="px-5 py-3 text-right font-semibold text-amber-600">R$ {formatBRL(s.kpis.emAberto.value)}</td>
                         </tr>
                         {isExpanded && (
@@ -471,8 +477,9 @@ export function AdminDashboard() {
               <details className="text-slate-500 max-w-xl">
                 <summary className="cursor-pointer flex items-center gap-1.5 select-none"><Info size={13} /> Como a comissão é calculada</summary>
                 <p className="mt-2 text-slate-400 leading-relaxed">
-                  Calculada sobre a taxa de serviço. Ranking normal: percentual do tier atingido nas vendas totais do mês (10% até R$ 10 mil, 20% até R$ 20 mil, 30% acima).
-                  Loterias especiais têm ranking próprio, com 40% fixo e sem escalonamento.
+                  {isSpecialView
+                    ? 'Loterias especiais têm ranking próprio: 40% fixo sobre a taxa de serviço, sem escalonamento.'
+                    : 'Calculada sobre a taxa de serviço, pelo percentual do tier atingido nas vendas normais do mês: 10% até R$ 10 mil, 20% até R$ 20 mil, 30% acima.'}
                 </p>
               </details>
             </div>
