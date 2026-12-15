@@ -29,6 +29,7 @@ function groupByDay(boloes: Bolao[]): DayGroup[] {
 
 export function AdminCreateBolao() {
   const [products, setProducts] = useState<Product[]>([]);
+  const [allProducts, setAllProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState(false);
@@ -50,6 +51,7 @@ export function AdminCreateBolao() {
   const [expandedDayKey, setExpandedDayKey] = useState<string | null>(null);
 
   const [editing, setEditing] = useState<Bolao | null>(null);
+  const [editProductId, setEditProductId] = useState('');
   const [editContestNumber, setEditContestNumber] = useState('');
   const [editDezenas, setEditDezenas] = useState(6);
   const [editJogos, setEditJogos] = useState(1);
@@ -63,11 +65,13 @@ export function AdminCreateBolao() {
   const [editError, setEditError] = useState<string | null>(null);
 
   const fetchProducts = useCallback(async () => {
-    const { data } = await supabase.from('products').select('*').eq('active', true).order('name');
+    const { data } = await supabase.from('products').select('*').order('name');
     const list = (data ?? []) as Product[];
-    setProducts(list);
-    if (list.length > 0) {
-      const first = list[0];
+    setAllProducts(list);
+    const active = list.filter((p) => p.active);
+    setProducts(active);
+    if (active.length > 0) {
+      const first = active[0];
       setProductId(first.id);
       setDezenas(first.min_dezenas);
       setPrice(Number(first.base_price));
@@ -102,6 +106,7 @@ export function AdminCreateBolao() {
 
   const openEdit = (b: Bolao) => {
     setEditing(b);
+    setEditProductId(b.product_id);
     setEditContestNumber(b.contest_number);
     setEditDezenas(b.dezenas);
     setEditJogos(b.jogos);
@@ -114,11 +119,30 @@ export function AdminCreateBolao() {
     setEditError(null);
   };
 
+  const editProduct = allProducts.find((p) => p.id === editProductId);
+
+  const onEditProductChange = (id: string) => {
+    setEditProductId(id);
+    const p = allProducts.find((p) => p.id === id);
+    if (p) {
+      setEditDezenas(p.min_dezenas);
+      setEditPrice(Number(p.base_price));
+      setEditFee(Number(p.service_fee));
+      setEditDrawTime(p.default_draw_time?.slice(0, 5) ?? DEFAULT_DRAW_TIME);
+    }
+  };
+
   const saveEdit = async () => {
     if (!editing) return;
-    setEditSaving(true);
     setEditError(null);
+    if (!editProductId) { setEditError('Selecione um produto.'); return; }
+    if (editProduct && (Number(editDezenas) < editProduct.min_dezenas || Number(editDezenas) > editProduct.max_dezenas)) {
+      setEditError(`Dezenas deve estar entre ${editProduct.min_dezenas} e ${editProduct.max_dezenas} para ${editProduct.name}.`);
+      return;
+    }
+    setEditSaving(true);
     const { error: updateError } = await supabase.from('boloes').update({
+      product_id: editProductId,
       contest_number: editContestNumber.trim(),
       dezenas: Number(editDezenas),
       jogos: Number(editJogos),
@@ -380,13 +404,24 @@ export function AdminCreateBolao() {
       <Modal open={!!editing} onClose={() => setEditing(null)} title="Editar Bolão">
         {editing && (
           <div className="space-y-4">
-            <div className="bg-slate-50 rounded-lg p-3 flex items-center gap-3">
-              <LotteryIcon slug={editing.product?.slug ?? ''} size={32} />
-              <div>
-                <p className="font-semibold text-brand-950">{editing.product?.name}</p>
-                <p className="text-xs text-slate-400">Concurso {editing.contest_number}</p>
+            <Select
+              label="Produto *"
+              value={editProductId}
+              onChange={onEditProductChange}
+              options={allProducts.map((p) => ({ value: p.id, label: p.active ? p.name : `${p.name} (inativo)` }))}
+              placeholder="Selecione um produto"
+              required
+            />
+
+            {editProduct && (
+              <div className="bg-slate-50 rounded-lg p-3 text-xs text-slate-500 flex flex-wrap items-center gap-4">
+                <LotteryIcon slug={editProduct.slug} size={28} />
+                <span>Dezenas: {editProduct.min_dezenas} a {editProduct.max_dezenas}</span>
+                <span>Sorteio: {editProduct.draw_frequency ?? '—'}</span>
+                <span>Horário padrão: {editProduct.default_draw_time?.slice(0, 5) ?? '—'}</span>
+                <span>Preço base: R$ {formatBRL(Number(editProduct.base_price))}</span>
               </div>
-            </div>
+ )}
 
             {editing.status === 'sold' && (
               <div className="bg-amber-50 border border-amber-100 rounded-lg p-3 text-xs text-amber-700">
@@ -405,7 +440,15 @@ export function AdminCreateBolao() {
             </div>
 
             <div className="grid grid-cols-2 gap-4">
-              <Input label="Quantidade de dezenas *" type="number" value={editDezenas} onChange={(v) => setEditDezenas(Number(v))} min={1} required />
+              <Input
+                label="Quantidade de dezenas *"
+                type="number"
+                value={editDezenas}
+                onChange={(v) => setEditDezenas(Number(v))}
+                min={editProduct?.min_dezenas?.toString() ?? '1'}
+                max={editProduct?.max_dezenas?.toString() ?? '100'}
+                required
+ />
               <Input label="Quantidade de jogos *" type="number" value={editJogos} onChange={(v) => setEditJogos(Number(v))} min={1} required />
             </div>
 
