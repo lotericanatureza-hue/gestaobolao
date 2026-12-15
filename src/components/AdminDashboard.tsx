@@ -86,6 +86,7 @@ export function AdminDashboard() {
   const [loading, setLoading] = useState(true);
 
   const [tab, setTab] = useState<TabKey>('operadores');
+  const [branchFilter, setBranchFilter] = useState<string>('all'); // 'all' ou id da filial
   const [goalEditing, setGoalEditing] = useState(false);
   const [goalInput, setGoalInput] = useState('');
   const [goalSaving, setGoalSaving] = useState(false);
@@ -177,7 +178,14 @@ export function AdminDashboard() {
 
   const branchName = (id: string | null) => id ? (branches.find((br) => br.id === id)?.name ?? '—') : '—';
 
-  const monthBoloes = allBoloes.filter((b) => monthKeyOf(new Date(b.created_at)) === currentMonthKey);
+  // Filtro de filial: bolões pela filial do bolão; operadores pela filial do operador.
+  const isFiltered = branchFilter !== 'all';
+  const selectedBranchName = isFiltered ? branchName(branchFilter) : 'Todas as filiais';
+  const scopedBoloes = isFiltered ? allBoloes.filter((b) => b.branch_id === branchFilter) : allBoloes;
+  const scopedOperators = isFiltered ? operators.filter((o) => o.branch_id === branchFilter) : operators;
+
+  const groupMonthSales = computeBolaoKpis(allBoloes.filter((b) => monthKeyOf(new Date(b.created_at)) === currentMonthKey)).vendido.value;
+  const monthBoloes = scopedBoloes.filter((b) => monthKeyOf(new Date(b.created_at)) === currentMonthKey);
   const monthKpis = computeBolaoKpis(monthBoloes);
   const monthSales = monthKpis.vendido.value;
   const goal = getMonthGoal(currentMonthKey);
@@ -187,13 +195,13 @@ export function AdminDashboard() {
   const daysLeft = daysInMonth - now.getDate() + 1; // inclui hoje
   const neededPerDay = goalRemaining / Math.max(1, daysLeft);
 
-  const todayBoloes = allBoloes.filter((b) => dayKeyOf(new Date(b.created_at)) === todayKey);
+  const todayBoloes = scopedBoloes.filter((b) => dayKeyOf(new Date(b.created_at)) === todayKey);
   const todayValue = todayBoloes.reduce((s, b) => s + perShare(b) * b.total_shares, 0);
   const todayShares = todayBoloes.reduce((s, b) => s + b.total_shares, 0);
 
   const productSummary = summarizeProducts(monthBoloes);
 
-  const branchSummary = branches.map((br) => {
+  const branchSummary = (isFiltered ? branches.filter((br) => br.id === branchFilter) : branches).map((br) => {
     const brAllocs = branchAllocations.filter((ba) => ba.branch_id === br.id);
     return {
       branch: br,
@@ -204,7 +212,7 @@ export function AdminDashboard() {
     };
   }).sort((a, b) => b.totalValue - a.totalValue);
 
-  const operatorStats: OperatorStats[] = operators.map((op) => {
+  const operatorStats: OperatorStats[] = scopedOperators.map((op) => {
     const opAllocations = allocations.filter((a) => a.operator_id === op.id);
     const monthlyAllocs = opAllocations.filter((a) => a.bolao && monthKeyOf(new Date(a.bolao.created_at)) === currentMonthKey);
     // Loterias especiais (ex.: Mega da Virada) têm ranking separado, com comissão fixa de 40%.
@@ -226,14 +234,14 @@ export function AdminDashboard() {
 
   const visibleOperators = showAllOperators ? operatorStats : operatorStats.slice(0, TOP_OPERATORS);
 
-  const dayGroups = groupByDay(allBoloes);
+  const dayGroups = groupByDay(scopedBoloes);
   const dayTotalPages = Math.max(1, Math.ceil(dayGroups.length / DAY_PAGE_SIZE));
   const pagedDayGroups = dayGroups.slice(dayPage * DAY_PAGE_SIZE, dayPage * DAY_PAGE_SIZE + DAY_PAGE_SIZE);
 
   const tabs: { key: TabKey; label: string; icon: React.ReactNode; count: number }[] = [
     { key: 'operadores', label: 'Operadores', icon: <Users size={16} />, count: operatorStats.length },
     { key: 'produtos', label: 'Produtos', icon: <Package size={16} />, count: productSummary.length },
-    { key: 'filiais', label: 'Filiais', icon: <Store size={16} />, count: branches.length },
+    { key: 'filiais', label: 'Filiais', icon: <Store size={16} />, count: branchSummary.length },
     { key: 'dias', label: 'Histórico', icon: <Calendar size={16} />, count: dayGroups.length },
   ];
 
@@ -243,15 +251,29 @@ export function AdminDashboard() {
     <div>
       <PageHeader title="Dashboard" subtitle={`Mega Bolão Brasil · ${currentMonthLabel}`} />
 
+      <div className="flex items-center justify-end gap-2 mb-4">
+        <label htmlFor="branch-filter" className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-slate-400">
+          <Store size={14} /> Filial
+        </label>
+        <select
+          id="branch-filter" value={branchFilter}
+          onChange={(e) => { setBranchFilter(e.target.value); setDayPage(0); setExpandedDayKey(null); setExpandedOperatorId(null); setShowAllOperators(false); }}
+          className="px-3 py-1.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-200 focus:border-brand-300"
+        >
+          <option value="all">Todas as filiais</option>
+          {branches.map((br) => <option key={br.id} value={br.id}>{br.name}</option>)}
+        </select>
+      </div>
+
       {/* 1 ▸ Meta do mês + Hoje */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
         <Card className="p-5 lg:col-span-2">
           <div className="flex items-start justify-between gap-4 mb-4">
             <div>
-              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Vendido no mês</p>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Vendido no mês{isFiltered ? ` · ${selectedBranchName}` : ''}</p>
               <p className="text-3xl font-bold text-brand-950 mt-1">R$ {formatBRL(monthSales)}</p>
             </div>
-            <div className="text-right">
+            <div className={`text-right ${isFiltered ? 'hidden' : ''}`}>
               <div className="flex items-center gap-2 justify-end">
                 <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Meta</p>
                 {isAdmin && !goalEditing && (
@@ -277,16 +299,22 @@ export function AdminDashboard() {
             </div>
           </div>
 
-          <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+          <div className={`w-full h-3 bg-slate-100 rounded-full overflow-hidden ${isFiltered ? 'hidden' : ''}`}>
             <div className="h-full rounded-full bg-gradient-to-r from-brand-500 to-accent-500 transition-all duration-500" style={{ width: `${goalProgress}%` }} />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 mt-2 text-xs">
+            {isFiltered ? (
+              <span className="text-slate-500">
+                {groupMonthSales > 0 ? ((monthSales / groupMonthSales) * 100).toFixed(1) : '0.0'}% das vendas do grupo no mês (R$ {formatBRL(groupMonthSales)}) · a meta é do grupo todo
+              </span>
+            ) : (<>
             <span className="font-semibold text-slate-700">{goalProgress.toFixed(1)}% da meta</span>
             <span className="text-slate-500">
               {goalRemaining === 0
                 ? 'Meta batida'
                 : `Faltam R$ ${formatBRL(goalRemaining)} · ≈ R$ ${formatBRL(neededPerDay)}/dia nos ${pluralize(daysLeft, 'dia restante', 'dias restantes')}`}
             </span>
+            </>)}
           </div>
           {goalError && <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg p-2 mt-3">{goalError}</p>}
         </Card>
