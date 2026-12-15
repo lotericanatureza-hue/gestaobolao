@@ -208,6 +208,7 @@ export function AdminDashboard() {
   // Filtro de filial: bolões pela filial do bolão; operadores pela filial do operador.
   const isFiltered = branchFilter !== 'all';
   const selectedBranchName = isFiltered ? branchName(branchFilter) : 'Todas as filiais';
+  const scopedOperators = isFiltered ? operators.filter((o) => o.branch_id === branchFilter) : operators;
   const categoryBoloes = allBoloes.filter(inCategory);
   const branchBoloes = isFiltered ? categoryBoloes.filter((b) => b.branch_id === branchFilter) : categoryBoloes;
   const scopedBoloes = branchBoloes.filter(inPeriod);
