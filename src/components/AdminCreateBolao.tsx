@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Ticket, Plus, Calendar, Clock, Pencil, ChevronDown, ChevronRight } from 'lucide-react';
+import { Ticket, Plus, Calendar, Clock, Pencil, Trash2, ChevronDown, ChevronRight } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { PageHeader } from './Layout';
 import { Card, Button, Input, Select, Spinner, EmptyState, Badge, Modal } from './ui';
@@ -63,6 +63,8 @@ export function AdminCreateBolao() {
   const [editNotes, setEditNotes] = useState('');
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+  const [deleteArmed, setDeleteArmed] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const fetchProducts = useCallback(async () => {
     const { data } = await supabase.from('products').select('*').order('name');
@@ -117,6 +119,7 @@ export function AdminCreateBolao() {
     setEditTotalShares(b.total_shares);
     setEditNotes(b.notes ?? '');
     setEditError(null);
+    setDeleteArmed(false);
   };
 
   const editProduct = allProducts.find((p) => p.id === editProductId);
@@ -159,6 +162,23 @@ export function AdminCreateBolao() {
       return;
     }
     setEditing(null);
+    fetchRecentBoloes();
+  };
+
+  const handleDelete = async () => {
+    if (!editing) return;
+    if (!deleteArmed) { setDeleteArmed(true); return; }
+    setDeleting(true);
+    setEditError(null);
+    const { error: deleteError } = await supabase.from('boloes').delete().eq('id', editing.id);
+    setDeleting(false);
+    if (deleteError) {
+      setEditError(deleteError.message);
+      setDeleteArmed(false);
+      return;
+    }
+    setEditing(null);
+    setDeleteArmed(false);
     fetchRecentBoloes();
   };
 
@@ -474,9 +494,18 @@ export function AdminCreateBolao() {
 
             {editError && <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg p-3">{editError}</p>}
 
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="secondary" onClick={() => setEditing(null)}>Cancelar</Button>
-              <Button onClick={saveEdit} disabled={editSaving}>{editSaving ? 'Salvando...' : 'Salvar'}</Button>
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <Button
+                variant={deleteArmed ? 'danger' : 'secondary'}
+                onClick={handleDelete}
+                disabled={deleting || editSaving}
+              >
+                <Trash2 size={16} /> {deleting ? 'Excluindo...' : deleteArmed ? 'Confirmar exclusão?' : 'Excluir'}
+              </Button>
+              <div className="flex gap-2">
+                <Button variant="secondary" onClick={() => setEditing(null)}>Cancelar</Button>
+                <Button onClick={saveEdit} disabled={editSaving || deleting}>{editSaving ? 'Salvando...' : 'Salvar'}</Button>
+              </div>
             </div>
           </div>
         )}
