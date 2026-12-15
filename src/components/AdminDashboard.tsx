@@ -210,7 +210,34 @@ export function AdminDashboard() {
   const selectedBranchName = isFiltered ? branchName(branchFilter) : 'Todas as filiais';
   const scopedOperators = isFiltered ? operators.filter((o) => o.branch_id === branchFilter) : operators;
   const categoryBoloes = allBoloes.filter(inCategory);
-  const branchBoloes = isFiltered ? categoryBoloes.filter((b) => b.branch_id === branchFilter) : categoryBoloes;
+  // Com uma filial selecionada, os números de bolão passam a refletir a PARTICIPAÇÃO da filial:
+  // cotas = recebidas em estoque pela filial (ou alocadas aos seus operadores, o que for maior);
+  // vendidas = vendidas pelos operadores da filial. (O branch_id do próprio bolão não é usado.)
+  const branchBoloes: Bolao[] = (() => {
+    if (!isFiltered) return categoryBoloes;
+    const opIds = new Set(operators.filter((o) => o.branch_id === branchFilter).map((o) => o.id));
+    const map = new Map<string, Bolao>();
+    const received = new Map<string, number>();
+    const allocated = new Map<string, number>();
+    const ensure = (bolao: Bolao) => {
+      let m = map.get(bolao.id);
+      if (!m) { m = { ...bolao, total_shares: 0, sold_shares: 0 }; map.set(bolao.id, m); }
+      return m;
+    };
+    for (const ba of branchAllocations) {
+      if (ba.branch_id !== branchFilter || !ba.bolao || !inCategory(ba.bolao)) continue;
+      ensure(ba.bolao);
+      received.set(ba.bolao.id, (received.get(ba.bolao.id) ?? 0) + ba.shares_allocated);
+    }
+    for (const a of allocations) {
+      if (!opIds.has(a.operator_id) || !a.bolao || !inCategory(a.bolao)) continue;
+      const m = ensure(a.bolao);
+      m.sold_shares += a.shares_sold;
+      allocated.set(a.bolao.id, (allocated.get(a.bolao.id) ?? 0) + a.shares_allocated);
+    }
+    for (const [id, m] of map) m.total_shares = Math.max(received.get(id) ?? 0, allocated.get(id) ?? 0);
+    return Array.from(map.values());
+  })();
   const scopedBoloes = branchBoloes.filter(inPeriod);
 
   const groupPeriodSales = computeBolaoKpis(categoryBoloes.filter(inPeriod)).vendido.value;
