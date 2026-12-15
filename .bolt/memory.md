@@ -27,6 +27,7 @@
 - Produtos inativos aparecem no seletor de edição de bolão (marcados "inativo") para não quebrar bolões antigos.
 - Exclusão de bolão é definitiva; se o banco recusar (dados vinculados), a mensagem de erro do banco é exibida ao usuário.
 - RPC `pick_shares_from_branch` funciona no banco; 400 é a resposta padrão para falhas de regra de negócio (estoque insuficiente, bolão vendido, sessão expirada, dados inexistentes) — tratado no app como aviso visível, não como crash.
+- Regra de "encalhe" (status `encalhado`) foi removida do banco: gatilho/status automático eliminado, registros antigos corrigidos para `pending`/`partial`/`sold` conforme cotas, e o bloqueio de encalhe na RPC `pick_shares_from_branch` foi removido. Editar a data do sorteio não deixa mais o bolão preso nesse status. Status `encalhado` não pode mais ser criado.
 - Estrutura: Vite + React; componentes em `src/components/` (ex.: `FinancialBills.tsx`); banco Supabase.
 - Há erros pré-existentes de tipagem em outros arquivos financeiros, não relacionados a mudanças recentes.
 
