@@ -76,4 +76,13 @@ export function calculateTieredCommission(totalSalesValue: number, serviceFeeSol
   return serviceFeeSold * rate;
 }
 
+// Loterias ESPECIAIS (produtos marcados como especiais, ex.: Mega da Virada):
+// ranking separado das loterias normais, com comissão FIXA de 40% sobre a taxa
+// de serviço — sem a sucessividade de 10% / 20% / 30%.
+export const SPECIAL_COMMISSION_RATE = 0.40;
+
+export function calculateSpecialCommission(serviceFeeSold: number): number {
+  return serviceFeeSold * SPECIAL_COMMISSION_RATE;
+}
+
 export const GROUP_MONTHLY_GOAL = 50000;

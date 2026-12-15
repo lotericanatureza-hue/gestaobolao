@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Package, Plus, Pencil, Trash2, Calendar, Hash, DollarSign, Clock } from 'lucide-react';
+import { Package, Plus, Pencil, Trash2, Calendar, Hash, DollarSign, Clock, Sparkles } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { PageHeader } from './Layout';
 import { Card, Button, Input, Modal, Badge, Spinner, EmptyState } from './ui';
@@ -8,7 +8,7 @@ import { formatBRL } from '../lib/format';
 import type { Product } from '../lib/types';
 
 const emptyForm = {
-  name: '', slug: '', min_dezenas: 6, max_dezenas: 20, base_price: 0, service_fee: 0, draw_frequency: '', default_draw_time: '20:00', active: true,
+  name: '', slug: '', min_dezenas: 6, max_dezenas: 20, base_price: 0, service_fee: 0, draw_frequency: '', default_draw_time: '20:00', active: true, special: false,
 };
 
 export function AdminProducts() {
@@ -41,7 +41,7 @@ export function AdminProducts() {
     setForm({
       name: p.name, slug: p.slug, min_dezenas: p.min_dezenas, max_dezenas: p.max_dezenas,
       base_price: p.base_price, service_fee: p.service_fee, draw_frequency: p.draw_frequency ?? '',
-      default_draw_time: p.default_draw_time?.slice(0, 5) ?? '20:00', active: p.active,
+      default_draw_time: p.default_draw_time?.slice(0, 5) ?? '20:00', active: p.active, special: p.special ?? false,
     });
     setError(null);
     setModalOpen(true);
@@ -68,6 +68,7 @@ export function AdminProducts() {
       draw_frequency: form.draw_frequency.trim() || null,
       default_draw_time: `${form.default_draw_time}:00`,
       active: form.active,
+      special: form.special,
     };
     if (editing) {
       await supabase.from('products').update(payload).eq('id', editing.id);
@@ -117,7 +118,10 @@ export function AdminProducts() {
                     <p className="text-xs text-slate-400">{p.slug}</p>
                   </div>
                 </div>
-                <Badge color={p.active ? 'green' : 'slate'}>{p.active ? 'Ativo' : 'Inativo'}</Badge>
+                <div className="flex items-center gap-1.5">
+                  {p.special && <Badge color="amber"><span className="flex items-center gap-1"><Sparkles size={11} /> Especial</span></Badge>}
+                  <Badge color={p.active ? 'green' : 'slate'}>{p.active ? 'Ativo' : 'Inativo'}</Badge>
+                </div>
               </div>
               <div className="space-y-2 text-sm text-slate-500">
                 <div className="flex items-center gap-2"><Hash size={14} /> Dezenas: {p.min_dezenas} a {p.max_dezenas}</div>
@@ -162,6 +166,13 @@ export function AdminProducts() {
           <label className="flex items-center gap-2 cursor-pointer">
             <input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} className="w-4 h-4 rounded text-brand-600 focus:ring-brand-500" />
             <span className="text-sm text-slate-700">Produto ativo</span>
+          </label>
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input type="checkbox" checked={form.special} onChange={(e) => setForm({ ...form, special: e.target.checked })} className="mt-0.5 w-4 h-4 rounded text-amber-500 focus:ring-amber-400" />
+            <span className="text-sm text-slate-700">
+              <span className="font-medium">Loteria Especial</span>
+              <span className="block text-xs text-slate-400">Marque para loterias que acontecem apenas em datas especiais e de forma esporádica (ex.: Mega da Virada). As vendas entram em um ranking especial com comissão fixa de 40%.</span>
+            </span>
           </label>
           {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg p-3">{error}</p>}
           <div className="flex justify-end gap-2 pt-2">

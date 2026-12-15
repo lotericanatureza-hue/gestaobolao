@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, useCallback } from 'react';
-import { ShoppingBag, DollarSign, Calendar, Users, Clock, ChevronDown, ChevronRight, Undo2, Trophy, Store, Package, TrendingUp, Pencil, Save, X } from 'lucide-react';
+import { ShoppingBag, DollarSign, Calendar, Users, Clock, ChevronDown, ChevronRight, Undo2, Trophy, Store, Package, TrendingUp, Pencil, Save, X, Sparkles } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/AuthContext';
 import { PageHeader } from './Layout';
@@ -8,7 +8,7 @@ import { LotteryIcon } from '../lib/lotteryIcons';
 import type { Bolao, Branch, Profile, BolaoOperatorAllocation, BolaoBranchAllocation, MonthlyGoal } from '../lib/types';
 import { computeBolaoKpis, computeAllocationKpis, pluralize, getStatusLabel, type BolaoKpis } from '../lib/bolaoKpis';
 import { formatBRL, formatDateBR } from '../lib/format';
-import { calculateTieredCommission, getCommissionRate, GROUP_MONTHLY_GOAL as DEFAULT_GOAL } from '../lib/commission';
+import { calculateTieredCommission, calculateSpecialCommission, getCommissionRate, GROUP_MONTHLY_GOAL as DEFAULT_GOAL } from '../lib/commission';
 
 const monthNames = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
 
@@ -51,7 +51,7 @@ function computeMonthProductSummary(boloes: Bolao[]): MonthProductSummary[] {
   return Array.from(map.values()).sort((a, b) => b.totalValue - a.totalValue);
 }
 
-interface OperatorStats { operator: Profile; kpis: BolaoKpis; allocations: BolaoOperatorAllocation[]; monthlySalesValue: number; monthlyServiceFee: number; commission: number; }
+interface OperatorStats { operator: Profile; kpis: BolaoKpis; allocations: BolaoOperatorAllocation[]; monthlySalesValue: number; monthlyServiceFee: number; commission: number; specialSalesValue: number; specialCommission: number; totalCommission: number; }
 
 export function AdminDashboard() {
   const { profile } = useAuth();
@@ -169,19 +169,28 @@ export function AdminDashboard() {
       const d = new Date(a.bolao.created_at);
       return `${d.getFullYear()}-${String(d.getMonth()).padStart(2, '0')}` === currentMonthKey;
     });
-    const monthlySalesValue = monthlyAllocs.reduce((s, a) => {
+    // Loterias especiais (ex.: Mega da Virada) têm ranking separado, com comissão fixa de 40%.
+    const normalAllocs = monthlyAllocs.filter((a) => a.bolao?.product?.special !== true);
+    const specialAllocs = monthlyAllocs.filter((a) => a.bolao?.product?.special === true);
+    const sumSales = (list: BolaoOperatorAllocation[]) => list.reduce((s, a) => {
       if (!a.bolao) return s;
       return s + (Number(a.bolao.price) + Number(a.bolao.service_fee)) * a.shares_sold;
     }, 0);
-    const monthlyServiceFee = monthlyAllocs.reduce((s, a) => {
+    const sumFee = (list: BolaoOperatorAllocation[]) => list.reduce((s, a) => {
       if (!a.bolao) return s;
       return s + Number(a.bolao.service_fee) * a.shares_sold;
     }, 0);
+    const monthlySalesValue = sumSales(normalAllocs);
+    const monthlyServiceFee = sumFee(normalAllocs);
+    const specialSalesValue = sumSales(specialAllocs);
+    const specialServiceFee = sumFee(specialAllocs);
     const commission = calculateTieredCommission(monthlySalesValue, monthlyServiceFee);
-    return { operator: op, kpis: k, allocations: opAllocations, monthlySalesValue, monthlyServiceFee, commission };
+    const specialCommission = calculateSpecialCommission(specialServiceFee);
+    return { operator: op, kpis: k, allocations: opAllocations, monthlySalesValue, monthlyServiceFee, commission, specialSalesValue, specialCommission, totalCommission: commission + specialCommission };
   }).filter((s) => s.kpis.gerado.count > 0).sort((a, b) => b.kpis.vendido.value - a.kpis.vendido.value);
 
   const top5ByGoal = [...operatorStats].sort((a, b) => b.monthlySalesValue - a.monthlySalesValue).slice(0, 5);
+  const specialRanking = [...operatorStats].filter((s) => s.specialSalesValue > 0).sort((a, b) => b.specialSalesValue - a.specialSalesValue);
 
   const todayStr = new Date().toISOString().split('T')[0];
   const todayBoloes = allBoloes.filter((b) => b.created_at.startsWith(todayStr));
@@ -275,7 +284,7 @@ export function AdminDashboard() {
               <span className="text-slate-600">Taxa de serviço arrecadada</span>
               <span className="font-medium text-slate-900">R$ {formatBRL(groupMonthlyServiceFee)}</span>
             </div>
-            <p className="text-[11px] text-slate-400 pt-1">A comissão de cada operador é calculada sobre a taxa de serviço, no percentual do tier que ele atingiu em vendas totais (10% até R$ 10k, 20% até R$ 20k, 30% acima).</p>
+            <p className="text-[11px] text-slate-400 pt-1">A comissão de cada operador é calculada sobre a taxa de serviço: no ranking normal, no percentual do tier que ele atingiu em vendas totais (10% até R$ 10k, 20% até R$ 20k, 30% acima); nas loterias especiais (ranking separado), 40% fixo, sem sucessividade.</p>
           </div>
         </div>
       </Card>
@@ -407,9 +416,10 @@ export function AdminDashboard() {
                   <th className="px-5 py-3 font-medium">#</th>
                   <th className="px-5 py-3 font-medium">Operador</th>
                   <th className="px-5 py-3 font-medium">Filial</th>
-                  <th className="px-5 py-3 font-medium text-right">Vendas (mês)</th>
+                  <th className="px-5 py-3 font-medium text-right">Vendas normais (mês)</th>
                   <th className="px-5 py-3 font-medium text-right">Tier</th>
-                  <th className="px-5 py-3 font-medium text-right">Comissão</th>
+                  <th className="px-5 py-3 font-medium text-right">Comissão normal</th>
+                  <th className="px-5 py-3 font-medium text-right">Ranking Especial (40%)</th>
                 </tr>
               </thead>
               <tbody>
@@ -429,6 +439,13 @@ export function AdminDashboard() {
                       <td className="px-5 py-3 text-right font-semibold text-brand-700">R$ {formatBRL(s.monthlySalesValue)}</td>
                       <td className="px-5 py-3 text-right"><Badge color={tierColor}>{tierLabel}</Badge></td>
                       <td className="px-5 py-3 text-right font-semibold text-emerald-600">R$ {formatBRL(s.commission)}</td>
+                      <td className="px-5 py-3 text-right">
+                        {s.specialSalesValue > 0 ? (
+                          <span className="text-amber-600 font-semibold">R$ {formatBRL(s.specialSalesValue)} <span className="text-xs font-normal text-slate-400">· R$ {formatBRL(s.specialCommission)}</span></span>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
@@ -436,6 +453,44 @@ export function AdminDashboard() {
             </table>
           </div>
         </Card>
+      )}
+
+      {specialRanking.length > 0 && (
+        <>
+          <h2 className="text-sm font-semibold text-slate-400 uppercase tracking-wide mb-3 flex items-center gap-2">
+            <Sparkles size={16} className="text-amber-500" /> Ranking Especial — Loterias Especiais (40% fixo)
+          </h2>
+          <Card className="overflow-hidden mb-8">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-slate-500 border-b border-slate-100 bg-amber-50">
+                    <th className="px-5 py-3 font-medium">#</th>
+                    <th className="px-5 py-3 font-medium">Operador</th>
+                    <th className="px-5 py-3 font-medium">Filial</th>
+                    <th className="px-5 py-3 font-medium text-right">Vendas especiais (mês)</th>
+                    <th className="px-5 py-3 font-medium text-right">Comissão (40% fixo)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {specialRanking.map((s, i) => (
+                    <tr key={s.operator.id} className="border-b border-slate-50 hover:bg-slate-50 transition-colors">
+                      <td className="px-5 py-3">
+                        <span className={`inline-flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold ${i === 0 ? 'bg-amber-100 text-amber-700' : i === 1 ? 'bg-slate-200 text-slate-600' : i === 2 ? 'bg-orange-100 text-orange-700' : 'bg-slate-100 text-slate-400'}`}>
+                          {i + 1}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3 font-medium text-slate-900">{s.operator.name}</td>
+                      <td className="px-5 py-3 text-slate-600">{branchName(s.operator.branch_id)}</td>
+                      <td className="px-5 py-3 text-right font-semibold text-brand-700">R$ {formatBRL(s.specialSalesValue)}</td>
+                      <td className="px-5 py-3 text-right font-semibold text-emerald-600">R$ {formatBRL(s.specialCommission)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </>
       )}
 
       <h2 className="text-sm font-semibold text-slate-400 uppercase tracking-wide mb-3 flex items-center gap-2">
@@ -563,7 +618,7 @@ export function AdminDashboard() {
                 </tr>
               </thead>
               <tbody>
-                {operatorStats.map(({ operator: op, kpis: k, allocations: opAllocations, commission }) => {
+                {operatorStats.map(({ operator: op, kpis: k, allocations: opAllocations, totalCommission }) => {
                   const isExpanded = expandedOperatorId === op.id;
                   return (
                     <Fragment key={op.id}>
@@ -579,7 +634,7 @@ export function AdminDashboard() {
                         <td className="px-5 py-3 text-right text-slate-600">R$ {formatBRL(k.gerado.value)} <span className="text-slate-400">({k.gerado.count})</span></td>
                         <td className="px-5 py-3 text-right font-semibold text-emerald-600">R$ {formatBRL(k.vendido.value)}</td>
                         <td className="px-5 py-3 text-right font-semibold text-amber-600">R$ {formatBRL(k.emAberto.value)}</td>
-                        <td className="px-5 py-3 text-right font-semibold text-brand-700">R$ {formatBRL(commission)}</td>
+                        <td className="px-5 py-3 text-right font-semibold text-brand-700">R$ {formatBRL(totalCommission)}</td>
                       </tr>
                       {isExpanded && (
                         <tr className="bg-slate-50/70">
@@ -602,6 +657,7 @@ export function AdminDashboard() {
                                         <div className="flex items-center gap-2 flex-wrap">
                                           <span className="text-sm font-medium text-slate-900">{b.product?.name ?? '—'}</span>
                                           <span className="text-xs text-slate-400">Concurso {b.contest_number}</span>
+                                          {b.product?.special && <Badge color="amber"><span className="flex items-center gap-1"><Sparkles size={11} /> Especial</span></Badge>}
                                           <Badge color={statusInfo.color}>{statusInfo.label}</Badge>
                                         </div>
                                         <p className="text-xs text-slate-400">Sorteio {formatDateBR(b.draw_date)} às {b.draw_time?.slice(0, 5)}</p>

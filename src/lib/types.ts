@@ -30,6 +30,7 @@ export interface Product {
   draw_frequency: string | null;
   default_draw_time: string;
   active: boolean;
+  special: boolean;
   created_at: string;
 }
 export interface BranchProduct {

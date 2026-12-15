@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Ticket, Calendar, Clock, DollarSign, ShoppingBag, Repeat, Info, AlertCircle, Target, Eye } from 'lucide-react';
+import { Ticket, Calendar, Clock, DollarSign, ShoppingBag, Repeat, Info, AlertCircle, Target, Eye, Sparkles } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/AuthContext';
 import { PageHeader } from './Layout';
@@ -7,7 +7,7 @@ import { Card, Button, Input, Select, Spinner, EmptyState, Badge, Modal } from '
 import { LotteryIcon } from '../lib/lotteryIcons';
 import { computeAllocationKpis, getStatusLabel, pluralize } from '../lib/bolaoKpis';
 import { formatBRL, formatDateBR } from '../lib/format';
-import { calculateTieredCommission, getCommissionRate, getCurrentTierIndex, getProgressToNextTier, getRemainingToNextTier, COMMISSION_TIERS } from '../lib/commission';
+import { calculateTieredCommission, calculateSpecialCommission, SPECIAL_COMMISSION_RATE, getCommissionRate, getCurrentTierIndex, getProgressToNextTier, getRemainingToNextTier, COMMISSION_TIERS } from '../lib/commission';
 import type { BolaoOperatorAllocation, Profile } from '../lib/types';
 
 const monthNames = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
@@ -149,15 +149,25 @@ export function OperatorSales() {
     const d = new Date(a.bolao.created_at);
     return `${d.getFullYear()}-${String(d.getMonth()).padStart(2, '0')}` === currentMonthKey;
   });
-  const monthlySalesValue = currentMonthAllocs.reduce((s, a) => {
+  // Loterias especiais (ex.: Mega da Virada) têm ranking separado, com comissão fixa de 40%.
+  const isSpecialAlloc = (a: BolaoOperatorAllocation) => a.bolao?.product?.special === true;
+  const normalAllocs = currentMonthAllocs.filter((a) => !isSpecialAlloc(a));
+  const specialAllocs = currentMonthAllocs.filter(isSpecialAlloc);
+  const sumSales = (list: BolaoOperatorAllocation[]) => list.reduce((s, a) => {
     if (!a.bolao) return s;
     return s + (Number(a.bolao.price) + Number(a.bolao.service_fee)) * a.shares_sold;
   }, 0);
-  const monthlyServiceFee = currentMonthAllocs.reduce((s, a) => {
+  const sumFee = (list: BolaoOperatorAllocation[]) => list.reduce((s, a) => {
     if (!a.bolao) return s;
     return s + Number(a.bolao.service_fee) * a.shares_sold;
   }, 0);
+  const monthlySalesValue = sumSales(normalAllocs);
+  const monthlyServiceFee = sumFee(normalAllocs);
+  const specialSalesValue = sumSales(specialAllocs);
+  const specialServiceFee = sumFee(specialAllocs);
   const monthlyCommission = calculateTieredCommission(monthlySalesValue, monthlyServiceFee);
+  const specialCommission = calculateSpecialCommission(specialServiceFee);
+  const totalCommission = monthlyCommission + specialCommission;
   const currentRate = getCommissionRate(monthlySalesValue);
   const currentTierIdx = getCurrentTierIndex(monthlySalesValue);
   const progressToNext = getProgressToNextTier(monthlySalesValue);
@@ -187,8 +197,9 @@ export function OperatorSales() {
             <p className="text-[11px] text-slate-400 mt-0.5">Taxa de serviço: R$ {formatBRL(monthlyServiceFee)}</p>
           </div>
           <div className="bg-emerald-50 rounded-lg p-3">
-            <p className="text-xs text-slate-500">Sua comissão ({(currentRate * 100).toFixed(0)}%)</p>
-            <p className="text-xl font-bold text-emerald-600">R$ {formatBRL(monthlyCommission)}</p>
+            <p className="text-xs text-slate-500">Sua comissão ({specialSalesValue > 0 ? 'normal + especial 40%' : (currentRate * 100).toFixed(0) + '%'})</p>
+            <p className="text-xl font-bold text-emerald-600">R$ {formatBRL(totalCommission)}</p>
+            {specialSalesValue > 0 && <p className="text-[11px] text-slate-400 mt-0.5">Normal: R$ {formatBRL(monthlyCommission)} · Especial: R$ {formatBRL(specialCommission)}</p>}
           </div>
           <div className="bg-slate-50 rounded-lg p-3">
             <p className="text-xs text-slate-500">Tier atual</p>
@@ -222,6 +233,34 @@ export function OperatorSales() {
           <p className="text-xs text-emerald-600 mt-3 font-medium">Você está no tier máximo de 30%!</p>
         )}
 
+        {/* Ranking especial: loterias especiais, comissão fixa de 40% */}
+        {specialSalesValue > 0 && (
+          <div className="mt-4 bg-amber-50 border border-amber-200 rounded-lg p-4 text-sm">
+            <div className="flex items-center gap-2 mb-2">
+              <Sparkles size={16} className="text-amber-600" />
+              <p className="text-xs font-semibold text-amber-700 uppercase tracking-wide">Ranking Especial — loterias especiais (40% fixo)</p>
+            </div>
+            <div className="space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-600">Vendas de loterias especiais no mês</span>
+                <span className="font-medium text-slate-900">R$ {formatBRL(specialSalesValue)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-600">Taxa de serviço arrecadada</span>
+                <span className="font-medium text-slate-900">R$ {formatBRL(specialServiceFee)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-600">Comissão fixa (40% — sem sucessividade de 10/20/30%)</span>
+                <span className="font-medium text-amber-700">40%</span>
+              </div>
+              <div className="flex justify-between pt-1.5 border-t border-amber-200">
+                <span className="text-slate-600 font-medium">Comissão especial = taxa × 40%</span>
+                <span className="font-bold text-emerald-600">R$ {formatBRL(specialCommission)}</span>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Commission breakdown */}
         <div className="mt-4 bg-slate-50 rounded-lg p-4 text-sm">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">Como sua comissão é calculada</p>
@@ -250,7 +289,7 @@ export function OperatorSales() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         <KpiCard icon={<ShoppingBag size={22} />} label="Recebido" bigValue={`R$ ${formatBRL(kpis.gerado.value)}`} smallValue={pluralize(kpis.gerado.shares, 'cota', 'cotas')} color="brand" />
         <KpiCard icon={<DollarSign size={22} />} label="Vendido" bigValue={`R$ ${formatBRL(kpis.vendido.value)}`} smallValue={pluralize(kpis.vendido.shares, 'cota vendida', 'cotas vendidas')} color="emerald"
-          lines={[{ label: 'Sua comissão', value: `R$ ${formatBRL(monthlyCommission)}` }]} />
+          lines={[{ label: 'Sua comissão', value: `R$ ${formatBRL(totalCommission)}` }]} />
         <KpiCard icon={<Clock size={22} />} label="Em Aberto" bigValue={`R$ ${formatBRL(kpis.emAberto.value)}`} smallValue={pluralize(kpis.emAberto.shares, 'cota', 'cotas')} color="accent" />
       </div>
 
@@ -292,6 +331,7 @@ export function OperatorSales() {
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-medium text-slate-900 text-sm">{b.product?.name ?? '—'}</span>
                             <span className="text-xs text-slate-400">Concurso {b.contest_number}</span>
+                            {b.product?.special && <Badge color="amber"><span className="flex items-center gap-1"><Sparkles size={11} /> Especial</span></Badge>}
                             <Badge color={statusInfo.color}>{statusInfo.label}</Badge>
                           </div>
                           <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-500 mt-0.5">
@@ -403,7 +443,8 @@ export function OperatorSales() {
           const soldValue = perShare * soldShares;
           const unsoldValue = perShare * unsoldShares;
           const soldFee = perShareFee * soldShares;
-          const commissionRate = getCommissionRate(monthlySalesValue);
+          const isSpecialBolao = b.product?.special === true;
+          const commissionRate = isSpecialBolao ? SPECIAL_COMMISSION_RATE : getCommissionRate(monthlySalesValue);
           const shareCommission = soldFee * commissionRate;
           return (
             <div className="space-y-4">
@@ -435,7 +476,7 @@ export function OperatorSales() {
                 <div className="bg-slate-100 p-3 rounded-lg">
                   <p className="text-slate-500 text-xs">Taxa de serviço vendida</p>
                   <p className="font-bold text-slate-700 text-lg">R$ {formatBRL(soldFee)}</p>
-                  <p className="text-xs text-slate-400">Comissão ({(commissionRate * 100).toFixed(0)}%): R$ {formatBRL(shareCommission)}</p>
+                  <p className="text-xs text-slate-400">Comissão ({(commissionRate * 100).toFixed(0)}%{isSpecialBolao ? ' — loteria especial' : ''}): R$ {formatBRL(shareCommission)}</p>
                 </div>
               </div>
 
@@ -490,7 +531,7 @@ export function OperatorSales() {
                   <span className="font-semibold text-slate-700">R$ {formatBRL(soldFee)}</span>
                 </div>
                 <div className="flex justify-between pt-1 border-t border-brand-200">
-                  <span className="text-slate-600 font-medium">Sua comissão ({(commissionRate * 100).toFixed(0)}%)</span>
+                  <span className="text-slate-600 font-medium">Sua comissão ({(commissionRate * 100).toFixed(0)}%{isSpecialBolao ? ' — loteria especial' : ''})</span>
                   <span className="font-bold text-emerald-600">R$ {formatBRL(shareCommission)}</span>
                 </div>
               </div>
