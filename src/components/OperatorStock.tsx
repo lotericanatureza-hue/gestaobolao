@@ -116,7 +116,12 @@ export function OperatorStock() {
     }
     setPicking(false);
     if (errorMsg) {
-      setPickError(errorMsg + (successCount > 0 ? ` (${successCount} bolão(ões) pegos antes do erro.)` : ''));
+      const isSessionIssue = /não autenticado|JWT|jwt/i.test(errorMsg);
+      setPickError(
+        isSessionIssue
+          ? 'Sua sessão expirou. Saia e entre novamente na sua conta para continuar.'
+          : errorMsg + (successCount > 0 ? ` (${successCount} bolão(ões) pegos antes do erro.)` : ''),
+      );
     } else {
       setSuccessMsg(`${successCount} bolão(ões) pego(s) com sucesso! ${totalSelectedShares} cota(s) adicionadas às suas vendas.`);
       setSelections(new Map());
@@ -142,6 +147,14 @@ export function OperatorStock() {
   return (
     <div>
       <PageHeader title="Estoque da Filial" subtitle="Pegue cotas dos bolões disponíveis no estoque da sua filial para vender" />
+
+      {pickError && (
+        <div className="bg-red-50 border border-red-200 rounded-lg p-3 mb-4 text-red-700 text-sm flex items-start gap-2">
+          <AlertCircle size={16} className="mt-0.5 shrink-0" />
+          <span>{pickError}</span>
+          <button onClick={() => setPickError(null)} className="ml-auto text-red-500 hover:text-red-700">×</button>
+        </div>
+      )}
 
       {error && (
         <div className="bg-red-50 border border-red-200 rounded-lg p-3 mb-4 text-red-700 text-sm flex items-center gap-2">
@@ -281,7 +294,7 @@ export function OperatorStock() {
               </Button>
             </div>
           </div>
-          {pickError && <p className="text-xs text-red-600 mt-2">{pickError}</p>}
+          {pickError && <p className="text-xs text-red-600 mt-2">Não foi possível concluir. Veja o aviso no topo da página.</p>}
         </div>
       )}
     </div>
