@@ -21,6 +21,17 @@ const monthKeyOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth()).padSt
 // Dia no fuso LOCAL (toISOString usa UTC e "vira o dia" às 21h no Brasil).
 const dayKeyOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+type Period = { kind: 'all' } | { kind: 'year'; year: number } | { kind: 'month'; year: number; month: number }; // month é 0-based
+
+// Valores do seletor: 'all' | 'y:2026' | 'm:2026-11' (mês 0-based, igual à chave de monthly_goals)
+const parsePeriod = (v: string): Period => {
+  if (v.startsWith('y:')) return { kind: 'year', year: Number(v.slice(2)) };
+  if (v.startsWith('m:')) { const [y, m] = v.slice(2).split('-').map(Number); return { kind: 'month', year: y, month: m }; }
+  return { kind: 'all' };
+};
+const periodLabelOf = (p: Period) => p.kind === 'all' ? 'Todo o período' : p.kind === 'year' ? `Ano ${p.year}` : `${monthNames[p.month]} ${p.year}`;
+const parseDateOnly = (str: string) => { const [y, m, d] = str.slice(0, 10).split('-').map(Number); return new Date(y, (m || 1) - 1, d || 1); };
+
 interface DayGroup { key: string; label: string; boloes: Bolao[]; kpis: BolaoKpis; }
 
 function groupByDay(boloes: Bolao[]): DayGroup[] {
@@ -86,6 +97,7 @@ export function AdminDashboard() {
   const [loading, setLoading] = useState(true);
 
   const [tab, setTab] = useState<TabKey>('operadores');
+  const [periodValue, setPeriodValue] = useState<string>(() => { const n = new Date(); return `m:${n.getFullYear()}-${n.getMonth()}`; });
   const [category, setCategory] = useState<Category>('normal'); // normais x loterias especiais (ex.: Mega da Virada)
   const [branchFilter, setBranchFilter] = useState<string>('all'); // 'all' ou id da filial
   const [goalEditing, setGoalEditing] = useState(false);
@@ -100,12 +112,22 @@ export function AdminDashboard() {
   const [expandedDayKey, setExpandedDayKey] = useState<string | null>(null);
 
   const now = new Date();
-  const currentMonthLabel = monthNames[now.getMonth()] + ' ' + now.getFullYear();
   const currentMonthKey = monthKeyOf(now);
   const todayKey = dayKeyOf(now);
   const isSpecialView = category === 'especial';
   // Meta própria por categoria, na mesma tabela monthly_goals (sufixo na chave). Especial começa sem meta (0).
-  const goalKey = isSpecialView ? `${currentMonthKey}-especial` : currentMonthKey;
+  const period = parsePeriod(periodValue);
+  const periodLabel = periodLabelOf(period);
+  const selectedMonthKey = period.kind === 'month' ? `${period.year}-${String(period.month).padStart(2, '0')}` : currentMonthKey;
+  const isCurrentMonth = period.kind === 'month' && period.year === now.getFullYear() && period.month === now.getMonth();
+  const goalKey = isSpecialView ? `${selectedMonthKey}-especial` : selectedMonthKey;
+  const inRange = (d: Date) => period.kind === 'all' || (d.getFullYear() === period.year && (period.kind === 'year' || d.getMonth() === period.month));
+  // Um bolão pertence ao período em que foi criado. Especiais atravessam meses (criados em nov, sorteio em dez),
+  // então também aparecem no período do sorteio.
+  const inPeriod = (b: Bolao) => {
+    if (inRange(new Date(b.created_at))) return true;
+    return isSpecialView && !!b.draw_date && inRange(parseDateOnly(b.draw_date));
+  };
   const inCategory = (b: Bolao) => (b.product?.special === true) === isSpecialView;
 
   const fetchData = useCallback(async () => {
@@ -187,28 +209,36 @@ export function AdminDashboard() {
   const isFiltered = branchFilter !== 'all';
   const selectedBranchName = isFiltered ? branchName(branchFilter) : 'Todas as filiais';
   const categoryBoloes = allBoloes.filter(inCategory);
-  const scopedBoloes = isFiltered ? categoryBoloes.filter((b) => b.branch_id === branchFilter) : categoryBoloes;
-  const scopedOperators = isFiltered ? operators.filter((o) => o.branch_id === branchFilter) : operators;
+  const branchBoloes = isFiltered ? categoryBoloes.filter((b) => b.branch_id === branchFilter) : categoryBoloes;
+  const scopedBoloes = branchBoloes.filter(inPeriod);
 
-  const groupMonthSales = computeBolaoKpis(categoryBoloes.filter((b) => monthKeyOf(new Date(b.created_at)) === currentMonthKey)).vendido.value;
-  const monthBoloes = scopedBoloes.filter((b) => monthKeyOf(new Date(b.created_at)) === currentMonthKey);
-  const monthKpis = computeBolaoKpis(monthBoloes);
-  const monthSales = monthKpis.vendido.value;
-  const goal = getMonthGoal(goalKey);
-  const goalProgress = goal > 0 ? Math.min(100, (monthSales / goal) * 100) : 0;
-  const goalRemaining = Math.max(0, goal - monthSales);
+  const groupPeriodSales = computeBolaoKpis(categoryBoloes.filter(inPeriod)).vendido.value;
+  const periodKpis = computeBolaoKpis(scopedBoloes);
+  const periodSales = periodKpis.vendido.value;
+  const showGoal = period.kind === 'month' && !isFiltered; // a meta é mensal e do grupo
+  const goal = period.kind === 'month' ? getMonthGoal(goalKey) : 0;
+  const goalProgress = goal > 0 ? Math.min(100, (periodSales / goal) * 100) : 0;
+  const goalRemaining = Math.max(0, goal - periodSales);
   const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   const daysLeft = daysInMonth - now.getDate() + 1; // inclui hoje
   const neededPerDay = goalRemaining / Math.max(1, daysLeft);
 
-  const todayBoloes = scopedBoloes.filter((b) => dayKeyOf(new Date(b.created_at)) === todayKey);
+  const monthSet = new Set<string>([`${now.getFullYear()}-${now.getMonth()}`]);
+  for (const b of allBoloes) {
+    const c = new Date(b.created_at); monthSet.add(`${c.getFullYear()}-${c.getMonth()}`);
+    if (b.draw_date) { const d = parseDateOnly(b.draw_date); monthSet.add(`${d.getFullYear()}-${d.getMonth()}`); }
+  }
+  const monthOptions = Array.from(monthSet).map((k) => { const [y, m] = k.split('-').map(Number); return { y, m }; }).sort((a, b) => b.y - a.y || b.m - a.m);
+  const yearOptions = Array.from(new Set(monthOptions.map((o) => o.y)));
+
+  const todayBoloes = branchBoloes.filter((b) => dayKeyOf(new Date(b.created_at)) === todayKey);
   const todayValue = todayBoloes.reduce((s, b) => s + perShare(b) * b.total_shares, 0);
   const todayShares = todayBoloes.reduce((s, b) => s + b.total_shares, 0);
 
-  const productSummary = summarizeProducts(monthBoloes);
+  const productSummary = summarizeProducts(scopedBoloes);
 
   const branchSummary = (isFiltered ? branches.filter((br) => br.id === branchFilter) : branches).map((br) => {
-    const brAllocs = branchAllocations.filter((ba) => ba.branch_id === br.id && ba.bolao && inCategory(ba.bolao));
+    const brAllocs = branchAllocations.filter((ba) => ba.branch_id === br.id && ba.bolao && inCategory(ba.bolao) && inPeriod(ba.bolao));
     return {
       branch: br,
       bolaoCount: brAllocs.length,
@@ -220,11 +250,21 @@ export function AdminDashboard() {
 
   const operatorStats: OperatorStats[] = scopedOperators.map((op) => {
     const opAllocations = allocations.filter((a) => a.operator_id === op.id && a.bolao && inCategory(a.bolao));
-    const monthlyAllocs = opAllocations.filter((a) => monthKeyOf(new Date(a.bolao!.created_at)) === currentMonthKey);
+    const monthlyAllocs = opAllocations.filter((a) => inPeriod(a.bolao!));
     const monthlySalesValue = monthlyAllocs.reduce((s, a) => s + perShare(a.bolao!) * a.shares_sold, 0);
     const monthlyFee = monthlyAllocs.reduce((s, a) => s + Number(a.bolao!.service_fee) * a.shares_sold, 0);
     // Normais: comissão escalonada por tier. Especiais: 40% fixo sobre a taxa de serviço.
-    const commission = isSpecialView ? calculateSpecialCommission(monthlyFee) : calculateTieredCommission(monthlySalesValue, monthlyFee);
+    // Tier é mensal: em ano/todo o período a comissão normal é a soma das comissões de cada mês.
+    const byMonth = new Map<string, { sales: number; fee: number }>();
+    for (const a of monthlyAllocs) {
+      const k = monthKeyOf(new Date(a.bolao!.created_at));
+      const m = byMonth.get(k) ?? { sales: 0, fee: 0 };
+      m.sales += perShare(a.bolao!) * a.shares_sold; m.fee += Number(a.bolao!.service_fee) * a.shares_sold;
+      byMonth.set(k, m);
+    }
+    const commission = isSpecialView
+      ? calculateSpecialCommission(monthlyFee)
+      : Array.from(byMonth.values()).reduce((acc, m) => acc + calculateTieredCommission(m.sales, m.fee), 0);
     return { operator: op, kpis: computeAllocationKpis(opAllocations), allocations: opAllocations, monthlySalesValue, commission };
   })
     .filter((s) => s.kpis.gerado.count > 0)
@@ -247,7 +287,7 @@ export function AdminDashboard() {
 
   return (
     <div>
-      <PageHeader title="Dashboard" subtitle={`Mega Bolão Brasil · ${currentMonthLabel}`} />
+      <PageHeader title="Dashboard" subtitle={`Mega Bolão Brasil · ${periodLabel}`} />
 
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div className="inline-flex p-1 bg-slate-100 rounded-lg">
@@ -261,7 +301,23 @@ export function AdminDashboard() {
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor="period-filter" className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-slate-400">
+          <Calendar size={14} /> Período
+        </label>
+        <select
+          id="period-filter" value={periodValue}
+          onChange={(e) => { setPeriodValue(e.target.value); setGoalEditing(false); setGoalError(null); setDayPage(0); setExpandedDayKey(null); setExpandedOperatorId(null); setShowAllOperators(false); }}
+          className="px-3 py-1.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-200 focus:border-brand-300"
+        >
+          <option value="all">Todo o período</option>
+          <optgroup label="Ano">
+            {yearOptions.map((y) => <option key={y} value={`y:${y}`}>Ano {y}</option>)}
+          </optgroup>
+          <optgroup label="Mês">
+            {monthOptions.map((o) => <option key={`${o.y}-${o.m}`} value={`m:${o.y}-${o.m}`}>{monthNames[o.m]} {o.y}</option>)}
+          </optgroup>
+        </select>
         <label htmlFor="branch-filter" className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-slate-400">
           <Store size={14} /> Filial
         </label>
@@ -281,10 +337,10 @@ export function AdminDashboard() {
         <Card className="p-5 lg:col-span-2">
           <div className="flex items-start justify-between gap-4 mb-4">
             <div>
-              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Vendido no mês{isSpecialView ? ' · Especiais' : ''}{isFiltered ? ` · ${selectedBranchName}` : ''}</p>
-              <p className="text-3xl font-bold text-brand-950 mt-1">R$ {formatBRL(monthSales)}</p>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Vendido · {periodLabel}{isSpecialView ? ' · Especiais' : ''}{isFiltered ? ` · ${selectedBranchName}` : ''}</p>
+              <p className="text-3xl font-bold text-brand-950 mt-1">R$ {formatBRL(periodSales)}</p>
             </div>
-            <div className={`text-right ${isFiltered ? 'hidden' : ''}`}>
+            <div className={`text-right ${!showGoal ? 'hidden' : ''}`}>
               <div className="flex items-center gap-2 justify-end">
                 <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Meta{isSpecialView ? ' especial' : ''}</p>
                 {isAdmin && !goalEditing && (
@@ -310,13 +366,13 @@ export function AdminDashboard() {
             </div>
           </div>
 
-          <div className={`w-full h-3 bg-slate-100 rounded-full overflow-hidden ${isFiltered ? 'hidden' : ''}`}>
+          <div className={`w-full h-3 bg-slate-100 rounded-full overflow-hidden ${!showGoal ? 'hidden' : ''}`}>
             <div className="h-full rounded-full bg-gradient-to-r from-brand-500 to-accent-500 transition-all duration-500" style={{ width: `${goalProgress}%` }} />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 mt-2 text-xs">
-            {isFiltered ? (
+            {!showGoal ? (
               <span className="text-slate-500">
-                {groupMonthSales > 0 ? ((monthSales / groupMonthSales) * 100).toFixed(1) : '0.0'}% das vendas do grupo no mês (R$ {formatBRL(groupMonthSales)}) · a meta é do grupo todo
+                {period.kind !== 'month' ? 'A meta é mensal — escolha um mês para acompanhá-la.' : groupPeriodSales > 0 ? ((periodSales / groupPeriodSales) * 100).toFixed(1) : '0.0'}% das vendas do grupo no período (R$ {formatBRL(groupPeriodSales)}) · a meta é do grupo todo
               </span>
             ) : (<>
             <span className="font-semibold text-slate-700">{goal > 0 ? `${goalProgress.toFixed(1)}% da meta` : 'Meta não definida'}</span>
@@ -325,7 +381,7 @@ export function AdminDashboard() {
                 ? (isAdmin ? 'Use o lápis para definir a meta' : '')
                 : goalRemaining === 0
                 ? 'Meta batida'
-                : `Faltam R$ ${formatBRL(goalRemaining)} · ≈ R$ ${formatBRL(neededPerDay)}/dia nos ${pluralize(daysLeft, 'dia restante', 'dias restantes')}`}
+                : (isCurrentMonth ? `Faltam R$ ${formatBRL(goalRemaining)} · ≈ R$ ${formatBRL(neededPerDay)}/dia nos ${pluralize(daysLeft, 'dia restante', 'dias restantes')}` : `Faltaram R$ ${formatBRL(goalRemaining)}`)}
             </span>
             </>)}
           </div>
@@ -347,13 +403,13 @@ export function AdminDashboard() {
       {/* 2 ▸ KPIs do mês */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         <KpiCard icon={<ShoppingBag size={20} />} label="Gerado" color="brand"
-          value={`R$ ${formatBRL(monthKpis.gerado.value)}`} hint={pluralize(monthKpis.gerado.count, 'bolão', 'bolões')} />
+          value={`R$ ${formatBRL(periodKpis.gerado.value)}`} hint={pluralize(periodKpis.gerado.count, 'bolão', 'bolões')} />
         <KpiCard icon={<DollarSign size={20} />} label="Vendido" color="emerald"
-          value={`R$ ${formatBRL(monthKpis.vendido.value)}`} hint={pluralize(monthKpis.vendido.shares, 'cota vendida', 'cotas vendidas')} />
+          value={`R$ ${formatBRL(periodKpis.vendido.value)}`} hint={pluralize(periodKpis.vendido.shares, 'cota vendida', 'cotas vendidas')} />
         <KpiCard icon={<Clock size={20} />} label="Em aberto" color="accent"
-          value={`R$ ${formatBRL(monthKpis.emAberto.value)}`} hint={pluralize(monthKpis.emAberto.shares, 'cota', 'cotas')} />
+          value={`R$ ${formatBRL(periodKpis.emAberto.value)}`} hint={pluralize(periodKpis.emAberto.shares, 'cota', 'cotas')} />
         <KpiCard icon={<Receipt size={20} />} label="Taxa de serviço" color="amber"
-          value={`R$ ${formatBRL(monthKpis.vendido.commission)}`} hint={`de R$ ${formatBRL(monthKpis.gerado.commission)} geradas`} />
+          value={`R$ ${formatBRL(periodKpis.vendido.commission)}`} hint={`de R$ ${formatBRL(periodKpis.gerado.commission)} geradas`} />
       </div>
 
       {/* 3 ▸ Detalhamento em abas */}
@@ -383,7 +439,7 @@ export function AdminDashboard() {
                 <thead>
                   <tr className="text-left text-slate-500 border-b border-slate-100 bg-slate-50">
                     <th className="px-5 py-3 font-medium">Operador</th>
-                    <th className="px-5 py-3 font-medium text-right">Vendas no mês</th>
+                    <th className="px-5 py-3 font-medium text-right">Vendas no período</th>
                     <th className="px-5 py-3 font-medium text-right">{isSpecialView ? 'Taxa' : 'Tier'}</th>
                     <th className="px-5 py-3 font-medium text-right">Comissão</th>
                     <th className="px-5 py-3 font-medium text-right">Em aberto</th>
@@ -411,7 +467,7 @@ export function AdminDashboard() {
                           </td>
                           <td className="px-5 py-3 text-right font-semibold text-brand-700">R$ {formatBRL(s.monthlySalesValue)}</td>
                           <td className="px-5 py-3 text-right">
-                            {isSpecialView ? <Badge color="amber">40% fixo</Badge> : <Badge color={tierColor}>{tierLabel}</Badge>}
+                            {isSpecialView ? <Badge color="amber">40% fixo</Badge> : period.kind === 'month' ? <Badge color={tierColor}>{tierLabel}</Badge> : <span className="text-slate-300">—</span>}
                           </td>
                           <td className="px-5 py-3 text-right font-semibold text-emerald-600">R$ {formatBRL(s.commission)}</td>
                           <td className="px-5 py-3 text-right font-semibold text-amber-600">R$ {formatBRL(s.kpis.emAberto.value)}</td>
@@ -479,7 +535,7 @@ export function AdminDashboard() {
                 <p className="mt-2 text-slate-400 leading-relaxed">
                   {isSpecialView
                     ? 'Loterias especiais têm ranking próprio: 40% fixo sobre a taxa de serviço, sem escalonamento.'
-                    : 'Calculada sobre a taxa de serviço, pelo percentual do tier atingido nas vendas normais do mês: 10% até R$ 10 mil, 20% até R$ 20 mil, 30% acima.'}
+                    : 'Calculada sobre a taxa de serviço, pelo percentual do tier atingido em cada mês (vendas normais): 10% até R$ 10 mil, 20% até R$ 20 mil, 30% acima.'}
                 </p>
               </details>
             </div>
@@ -490,7 +546,7 @@ export function AdminDashboard() {
       {/* ── Produtos (mês) ── */}
       {tab === 'produtos' && (
         productSummary.length === 0 ? (
-          <Card><EmptyState icon={<Package size={48} />} title="Nenhum bolão criado neste mês" description="Os bolões criados aparecerão aqui agrupados por produto." /></Card>
+          <Card><EmptyState icon={<Package size={48} />} title="Nenhum bolão neste período" description="Os bolões criados aparecerão aqui agrupados por produto." /></Card>
         ) : (
           <Card className="overflow-hidden">
             <div className="overflow-x-auto">
