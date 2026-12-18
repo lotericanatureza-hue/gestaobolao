@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Building2, Calendar, Camera, ChevronDown, ChevronRight, FileJson, Lock, Plus, Trash2, Unlock, Upload, User } from 'lucide-react';
-import { createWorker } from 'tesseract.js';
+import Tesseract from 'tesseract.js';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/AuthContext';
 import { PageHeader } from './Layout';
@@ -428,9 +428,9 @@ export function FinancialBolaoClosing() {
 
   const runOcr = async (files: File[]) => {
     setBusy(true); setError(''); setMessage('Lendo comprovante...');
-    let worker: Awaited<ReturnType<typeof createWorker>> | null = null;
+    let worker: Awaited<ReturnType<typeof Tesseract.createWorker>> | null = null;
     try {
-      worker = await createWorker('por');
+      worker = await Tesseract.createWorker('por');
       let allGames: Jogo[] = []; let printedQuota = 0; let printedFee = 0;
       let quotaSeen = false; let feeSeen = false;
       const warnings: string[] = []; const texts: string[] = [];
