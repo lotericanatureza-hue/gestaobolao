@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { Store, Ticket } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { PageHeader } from './Layout';
-import { Card, Input, Badge, Spinner, EmptyState } from './ui';
+import { Card, Input, Button, Badge, Spinner, EmptyState } from './ui';
 import { LotteryIcon } from '../lib/lotteryIcons';
 import { getStatusLabel } from '../lib/bolaoKpis';
 import { formatBRL } from '../lib/format';
@@ -73,6 +73,17 @@ export function AdminBolaoAllocations() {
     setError(null);
     const { error: rpcError } = await supabase.rpc('allocate_bolao_to_branch', {
       p_bolao_id: bolaoId, p_branch_id: branchId, p_shares: shares,
+    });
+    setSavingKey(null);
+    if (rpcError) { setError(rpcError.message); return; }
+    fetchAll();
+  };
+
+  const returnOperatorShares = async (bolaoId: string, operatorId: string, shares: number) => {
+    setSavingKey(`ret-${bolaoId}-${operatorId}`);
+    setError(null);
+    const { error: rpcError } = await supabase.rpc('admin_return_operator_shares', {
+      p_bolao_id: bolaoId, p_operator_id: operatorId, p_shares: shares,
     });
     setSavingKey(null);
     if (rpcError) { setError(rpcError.message); return; }
@@ -151,6 +162,7 @@ export function AdminBolaoAllocations() {
                 operators={operators}
                 allocatedSum={allocatedSum(selectedBolao.id)}
                 onSetBranchAllocation={setBranchAllocation}
+                onReturnOperatorShares={returnOperatorShares}
                 savingKey={savingKey} />
             )}
           </div>
@@ -202,7 +214,7 @@ export function AdminBolaoAllocations() {
 
 function BranchAllocationPanel({
   bolao, branches, getBranchAllocation, operatorAllocations, operators,
-  allocatedSum, onSetBranchAllocation, savingKey,
+  allocatedSum, onSetBranchAllocation, onReturnOperatorShares, savingKey,
 }: {
   bolao: Bolao;
   branches: Branch[];
@@ -211,9 +223,11 @@ function BranchAllocationPanel({
   operators: Profile[];
   allocatedSum: number;
   onSetBranchAllocation: (bolaoId: string, branchId: string, shares: number) => void;
+  onReturnOperatorShares: (bolaoId: string, operatorId: string, shares: number) => void;
   savingKey: string | null;
 }) {
   const perShare = Number(bolao.price) + Number(bolao.service_fee);
+  const [returnQty, setReturnQty] = useState<Map<string, number>>(new Map());
   const totalValue = perShare * bolao.total_shares;
   const allocatedValue = perShare * allocatedSum;
   const unallocated = bolao.total_shares - allocatedSum;
@@ -297,6 +311,52 @@ function BranchAllocationPanel({
                 </div>
                 {savingKey === key && <span className="text-[11px] text-slate-400 shrink-0">Salvando...</span>}
               </div>
+
+              {opsWithAlloc.length > 0 && (
+                <div className="mt-3 pt-3 border-t border-slate-100 space-y-2">
+                  {opsWithAlloc.map((oa) => {
+                    const opAvailable = oa.shares_allocated - oa.shares_sold;
+                    if (opAvailable <= 0) {
+                      return (
+                        <div key={oa.id} className="flex items-center justify-between gap-3 text-xs text-slate-400 pl-1">
+                          <span className="truncate">{oa.operator?.name ?? 'Operador'}</span>
+                          <span className="shrink-0">todas as cotas já vendidas</span>
+                        </div>
+                      );
+                    }
+                    const retKey = `ret-${bolao.id}-${oa.operator_id}`;
+                    return (
+                      <div key={oa.id} className="flex items-center justify-between gap-3">
+                        <span className="text-xs text-slate-600 truncate">{oa.operator?.name ?? 'Operador'}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[11px] text-slate-400">{opAvailable} não vendida(s)</span>
+                          <div className="w-20">
+                            <Input type="number" min={0} max={opAvailable} value={returnQty.get(oa.operator_id) ?? ''}
+                              onChange={(v) => setReturnQty((prev) => {
+                                const next = new Map(prev);
+                                const n = Number(v);
+                                if (!Number.isFinite(n) || n <= 0) next.delete(oa.operator_id);
+                                else next.set(oa.operator_id, Math.min(n, opAvailable));
+                                return next;
+                              })} />
+                          </div>
+                          <Button size="sm" variant="secondary"
+                            disabled={savingKey === retKey || !(returnQty.get(oa.operator_id) > 0)}
+                            onClick={() => {
+                              const qty = returnQty.get(oa.operator_id) ?? 0;
+                              if (qty > 0) {
+                                onReturnOperatorShares(bolao.id, oa.operator_id, qty);
+                                setReturnQty((prev) => { const n = new Map(prev); n.delete(oa.operator_id); return n; });
+                              }
+                            }}>
+                            {savingKey === retKey ? 'Devolvendo...' : 'Devolver'}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           );
         })}
