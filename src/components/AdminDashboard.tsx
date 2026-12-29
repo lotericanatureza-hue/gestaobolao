@@ -659,7 +659,7 @@ export function AdminDashboard() {
             <KpiCard icon={<Clock size={20} />} label="Em aberto" color="accent"
               value={`R$ ${formatBRL(periodKpis.emAberto.value)}`} hint={pluralize(periodKpis.emAberto.shares, 'cota', 'cotas')} />
             <KpiCard icon={<Receipt size={20} />} label="Taxa de serviço" color="amber"
-              value={`R$ ${formatBRL(periodKpis.vendido.commission)}`} hint={`de R$ ${formatBRL(periodKpis.gerado.commission)} geradas`} />
+              value={`R$ ${formatBRL(periodKpis.vendido.commission)}`} hint={pluralize(periodKpis.vendido.shares, 'cota vendida', 'cotas vendidas')} />
           </div>
 
           {/* 3 ▸ Detalhamento em abas */}
