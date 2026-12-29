@@ -122,11 +122,15 @@ export function AdminDashboard() {
   const isCurrentMonth = period.kind === 'month' && period.year === now.getFullYear() && period.month === now.getMonth();
   const goalKey = isSpecialView ? `${selectedMonthKey}-especial` : selectedMonthKey;
   const inRange = (d: Date) => period.kind === 'all' || (d.getFullYear() === period.year && (period.kind === 'year' || d.getMonth() === period.month));
-  // Um bolão pertence ao período em que foi criado. Especiais atravessam meses (criados em nov, sorteio em dez),
-  // então também aparecem no período do sorteio.
+
+  // Regra de período:
+  // - Loterias normais: o bolão pertence ao mês/ano em que foi criado.
+  // - Loterias especiais: o bolão pertence ao mês/ano do SORTEIO (draw_date).
   const inPeriod = (b: Bolao) => {
-    if (inRange(new Date(b.created_at))) return true;
-    return isSpecialView && !!b.draw_date && inRange(parseDateOnly(b.draw_date));
+    if (isSpecialView) {
+      return !!b.draw_date && inRange(parseDateOnly(b.draw_date));
+    }
+    return inRange(new Date(b.created_at));
   };
   const inCategory = (b: Bolao) => (b.product?.special === true) === isSpecialView;
 
@@ -210,9 +214,10 @@ export function AdminDashboard() {
   const selectedBranchName = isFiltered ? branchName(branchFilter) : 'Todas as filiais';
   const scopedOperators = isFiltered ? operators.filter((o) => o.branch_id === branchFilter) : operators;
   const categoryBoloes = allBoloes.filter(inCategory);
+
   // Com uma filial selecionada, os números de bolão passam a refletir a PARTICIPAÇÃO da filial:
   // cotas = recebidas em estoque pela filial (ou alocadas aos seus operadores, o que for maior);
-  // vendidas = vendidas pelos operadores da filial. (O branch_id do próprio bolão não é usado.)
+  // vendidas = vendidas pelos operadores da filial.
   const branchBoloes: Bolao[] = (() => {
     if (!isFiltered) return categoryBoloes;
     const opIds = new Set(operators.filter((o) => o.branch_id === branchFilter).map((o) => o.id));
@@ -224,20 +229,43 @@ export function AdminDashboard() {
       if (!m) { m = { ...bolao, total_shares: 0, sold_shares: 0 }; map.set(bolao.id, m); }
       return m;
     };
+
+    // 1) Bolões com alocação explícita de estoque para a filial
     for (const ba of branchAllocations) {
       if (ba.branch_id !== branchFilter || !ba.bolao || !inCategory(ba.bolao)) continue;
       ensure(ba.bolao);
       received.set(ba.bolao.id, (received.get(ba.bolao.id) ?? 0) + ba.shares_allocated);
     }
+
+    // 2) Bolões alocados a operadores da filial (inclusive bolões com branch_id nulo)
     for (const a of allocations) {
       if (!opIds.has(a.operator_id) || !a.bolao || !inCategory(a.bolao)) continue;
       const m = ensure(a.bolao);
       m.sold_shares += a.shares_sold;
       allocated.set(a.bolao.id, (allocated.get(a.bolao.id) ?? 0) + a.shares_allocated);
     }
-    for (const [id, m] of map) m.total_shares = Math.max(received.get(id) ?? 0, allocated.get(id) ?? 0);
+
+    // 3) Fallback: bolões criados diretamente com branch_id da filial (sem branch_allocation)
+    for (const b of categoryBoloes) {
+      if (map.has(b.id)) continue;
+      if (b.branch_id === branchFilter) {
+        map.set(b.id, { ...b });
+      }
+    }
+
+    for (const [id, m] of map) {
+      const r = received.get(id) ?? 0;
+      const al = allocated.get(id) ?? 0;
+      if (r === 0 && al === 0) {
+        const orig = categoryBoloes.find((b) => b.id === id);
+        if (orig) { m.total_shares = orig.total_shares; m.sold_shares = orig.sold_shares; }
+      } else {
+        m.total_shares = Math.max(r, al);
+      }
+    }
     return Array.from(map.values());
   })();
+
   const scopedBoloes = branchBoloes.filter(inPeriod);
 
   const groupPeriodSales = computeBolaoKpis(categoryBoloes.filter(inPeriod)).vendido.value;
@@ -253,8 +281,11 @@ export function AdminDashboard() {
 
   const monthSet = new Set<string>([`${now.getFullYear()}-${now.getMonth()}`]);
   for (const b of allBoloes) {
-    const c = new Date(b.created_at); monthSet.add(`${c.getFullYear()}-${c.getMonth()}`);
-    if (b.draw_date) { const d = parseDateOnly(b.draw_date); monthSet.add(`${d.getFullYear()}-${d.getMonth()}`); }
+    if (b.product?.special) {
+      if (b.draw_date) { const d = parseDateOnly(b.draw_date); monthSet.add(`${d.getFullYear()}-${d.getMonth()}`); }
+    } else {
+      const c = new Date(b.created_at); monthSet.add(`${c.getFullYear()}-${c.getMonth()}`);
+    }
   }
   const monthOptions = Array.from(monthSet).map((k) => { const [y, m] = k.split('-').map(Number); return { y, m }; }).sort((a, b) => b.y - a.y || b.m - a.m);
   const yearOptions = Array.from(new Set(monthOptions.map((o) => o.y)));
@@ -277,23 +308,42 @@ export function AdminDashboard() {
   }).sort((a, b) => b.totalValue - a.totalValue);
 
   const operatorStats: OperatorStats[] = scopedOperators.map((op) => {
-    const opAllocations = allocations.filter((a) => a.operator_id === op.id && a.bolao && inCategory(a.bolao));
-    const monthlyAllocs = opAllocations.filter((a) => inPeriod(a.bolao!));
-    const monthlySalesValue = monthlyAllocs.reduce((s, a) => s + perShare(a.bolao!) * a.shares_sold, 0);
-    const monthlyFee = monthlyAllocs.reduce((s, a) => s + Number(a.bolao!.service_fee) * a.shares_sold, 0);
-    // Normais: comissão escalonada por tier. Especiais: 40% fixo sobre a taxa de serviço.
-    // Tier é mensal: em ano/todo o período a comissão normal é a soma das comissões de cada mês.
+    // Toda alocação do operador no recorte de filial/categoria.
+    const opAllocations = allocations.filter((a) =>
+      a.operator_id === op.id &&
+      a.bolao &&
+      inCategory(a.bolao) &&
+      (!isFiltered || a.bolao.branch_id === branchFilter || !a.bolao.branch_id)
+    );
+
+    // Vendas, comissão e "Em aberto" passam a respeitar o período selecionado.
+    const periodAllocs = opAllocations.filter((a) => inPeriod(a.bolao!));
+    const monthlySalesValue = periodAllocs.reduce((s, a) => s + perShare(a.bolao!) * a.shares_sold, 0);
+    const monthlyFee = periodAllocs.reduce((s, a) => s + Number(a.bolao!.service_fee) * a.shares_sold, 0);
+
+    // Tier mensal: para especiais agrupa pelo mês do sorteio; para normais, pelo mês de criação.
     const byMonth = new Map<string, { sales: number; fee: number }>();
-    for (const a of monthlyAllocs) {
-      const k = monthKeyOf(new Date(a.bolao!.created_at));
+    for (const a of periodAllocs) {
+      const d = isSpecialView && a.bolao!.draw_date
+        ? parseDateOnly(a.bolao!.draw_date)
+        : new Date(a.bolao!.created_at);
+      const k = monthKeyOf(d);
       const m = byMonth.get(k) ?? { sales: 0, fee: 0 };
-      m.sales += perShare(a.bolao!) * a.shares_sold; m.fee += Number(a.bolao!.service_fee) * a.shares_sold;
+      m.sales += perShare(a.bolao!) * a.shares_sold;
+      m.fee += Number(a.bolao!.service_fee) * a.shares_sold;
       byMonth.set(k, m);
     }
     const commission = isSpecialView
       ? calculateSpecialCommission(monthlyFee)
       : Array.from(byMonth.values()).reduce((acc, m) => acc + calculateTieredCommission(m.sales, m.fee), 0);
-    return { operator: op, kpis: computeAllocationKpis(opAllocations), allocations: opAllocations, monthlySalesValue, commission };
+
+    return {
+      operator: op,
+      kpis: computeAllocationKpis(periodAllocs),
+      allocations: opAllocations,
+      monthlySalesValue,
+      commission,
+    };
   })
     .filter((s) => s.kpis.gerado.count > 0)
     .sort((a, b) => b.monthlySalesValue - a.monthlySalesValue);
